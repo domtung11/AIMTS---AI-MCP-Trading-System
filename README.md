@@ -1,8 +1,8 @@
-# VnStock MCP — AI-Powered Vietnamese Stock Trading System
+# AI-Powered Vietnamese Stock Trading System
 
 > Automated stock data pipeline for the Vietnamese market — built on MCP (Model Context Protocol), integrated with Vnstock Gold API, PostgreSQL, and Claude Desktop.
 
-**Owner:** ATG | **Developer:** Tùng (Do Manh Tung) | **Stakeholder:** Vũ Quang Thùy (CEO, ATG)
+**Owner:** ATG | **Developer:** Tùng (Do Manh Tung) | **Stakeholder:** Vũ Quang Thụy (CEO, ATG)
 **Current Sprint:** S3 complete (RSI + MACD signals) | **Status:** Active development
 
 ---
