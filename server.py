@@ -513,6 +513,45 @@ def clear_analyst_cache() -> str:
     )
 
 
+@mcp.tool()
+def clear_all_cache() -> str:
+    """
+    Manually clear ALL RAM caches in one call:
+      - Analyst price cache (_price_cache in analyst.py)
+      - OHLCV cache (_ohlcv_cache in server.py)
+
+    Use this for a full reset after deployment or when suspecting stale data.
+
+    Returns:
+        JSON with summary of what was cleared.
+    """
+    analyst_symbols = list(_price_cache.keys())
+    _price_cache.clear()
+
+    ohlcv_keys = list(_ohlcv_cache.keys())
+    _ohlcv_cache.clear()
+
+    logger.info(
+        f"All RAM caches cleared -- "
+        f"analyst: {len(analyst_symbols)} symbol(s), "
+        f"ohlcv: {len(ohlcv_keys)} entries"
+    )
+    return json.dumps(
+        {
+            "status": "cleared",
+            "analyst_cache": {
+                "symbols_cleared": len(analyst_symbols),
+                "symbols": analyst_symbols,
+            },
+            "ohlcv_cache": {
+                "entries_cleared": len(ohlcv_keys),
+                "keys": ohlcv_keys,
+            },
+        },
+        ensure_ascii=False,
+    )
+
+
 if __name__ == "__main__":
     startup()
     mcp.run()
