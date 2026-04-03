@@ -131,10 +131,6 @@ class TestRsiLabel:
 class TestMacdLabel:
     def test_bullish_cross(self):
         from modules.analyst import _macd_label
-        # previous: macd < signal (diff < 0), current: macd > signal (diff > 0)
-        macd_line = pd.Series([1.0, 2.0, 2.8, 3.1, 3.6])   # example
-        signal_line = pd.Series([3.0, 3.0, 3.0, 3.0, 3.0])
-        # Last two: prev_diff = 3.1-3.0=0.1 > 0... let me fix
         macd_line = pd.Series([1.0, 2.9, 3.1])
         signal_line = pd.Series([3.0, 3.0, 3.0])
         # prev_diff = 2.9-3.0 = -0.1, curr_diff = 3.1-3.0 = 0.1 => BULLISH
@@ -177,6 +173,7 @@ class TestComputeSignals:
         df["time"] = pd.to_datetime(df["time"])
         df = df.sort_values("time").reset_index(drop=True)
 
+        monkeypatch.setattr(analyst, "_get_cached_signals_from_db", lambda sym, target: None)
         monkeypatch.setattr(analyst, "_load_price_history", lambda sym, lookback=60: df)
         monkeypatch.setattr(analyst, "_upsert_signal", lambda *a, **kw: None)
 
@@ -194,6 +191,7 @@ class TestComputeSignals:
 
         # Only 10 rows — below MIN_ROWS_REQUIRED (40)
         df = pd.DataFrame({"time": pd.date_range("2025-01-01", periods=10), "close": [10.0] * 10})
+        monkeypatch.setattr(analyst, "_get_cached_signals_from_db", lambda sym, target: None)
         monkeypatch.setattr(analyst, "_load_price_history", lambda sym, lookback=60: df)
 
         result = analyst.compute_signals("VCB")
@@ -201,6 +199,8 @@ class TestComputeSignals:
 
     def test_no_data_returns_error(self, monkeypatch):
         from modules import analyst
+
+        monkeypatch.setattr(analyst, "_get_cached_signals_from_db", lambda sym, target: None)
         monkeypatch.setattr(analyst, "_load_price_history", lambda sym, lookback=60: None)
 
         result = analyst.compute_signals("VCB")
@@ -212,8 +212,9 @@ class TestComputeSignals:
         n = 60
         df = pd.DataFrame({
             "time": pd.date_range("2025-01-01", periods=n),
-            "close": [10.0 + i * 0.2 for i in range(n)],   # strong uptrend
+            "close": [10.0 + i * 0.2 for i in range(n)],
         })
+        monkeypatch.setattr(analyst, "_get_cached_signals_from_db", lambda sym, target: None)
         monkeypatch.setattr(analyst, "_load_price_history", lambda sym, lookback=60: df)
         monkeypatch.setattr(analyst, "_upsert_signal", lambda *a, **kw: None)
 
@@ -228,8 +229,9 @@ class TestComputeSignals:
         n = 60
         df = pd.DataFrame({
             "time": pd.date_range("2025-01-01", periods=n),
-            "close": [20.0 - i * 0.3 for i in range(n)],   # strong downtrend
+            "close": [20.0 - i * 0.3 for i in range(n)],
         })
+        monkeypatch.setattr(analyst, "_get_cached_signals_from_db", lambda sym, target: None)
         monkeypatch.setattr(analyst, "_load_price_history", lambda sym, lookback=60: df)
         monkeypatch.setattr(analyst, "_upsert_signal", lambda *a, **kw: None)
 
@@ -255,8 +257,6 @@ class TestGetSignalsTool:
                 "computed_at": "2025-04-01T08:00:00+00:00",
             }
         ]
-        # server.py imports directly: "from modules.analyst import get_latest_signals"
-        # so patch the name as bound in the server module
         monkeypatch.setattr(server, "get_latest_signals", lambda sym, days=30: fake_rows)
 
         result = json.loads(server.get_signals("VCB", days=30))
@@ -331,4 +331,4 @@ class TestAnalyzeSymbolTool:
         monkeypatch.setattr(server, "compute_signals", lambda sym: {"error": "no data"})
 
         result = json.loads(server.analyze_symbol("UNKNOWN"))
-        assert "symbol" in result   # must not crash
+        assert "symbol" in result
