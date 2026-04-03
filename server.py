@@ -1,11 +1,13 @@
 import sys
 import os
 import logging
-import json  
+import json
+from datetime import datetime, timezone, timedelta
 from modules.watchlist import add_symbol, remove_symbol, load_watchlist
 from modules.eod_job import run_eod_job
 from modules.holiday import get_upcoming_holidays
 from modules.analyst import get_latest_signals, get_latest_price, compute_signals, _price_cache
+from modules.storage import fetch_ohlcv as _fetch_ohlcv
 
 # Fix Windows encoding FIRST before anything else
 os.environ["PYTHONIOENCODING"] = "utf-8"
@@ -44,6 +46,28 @@ except ImportError:
 
 mcp = FastMCP("vnstock-mcp")
 
+# ── OHLCV RAM cache ───────────────────────────────────────────────────────────
+# Structure: { "VCB_30": {"data": list[dict], "cached_at": datetime} }
+# Key format: f"{symbol}_{days}"
+# TTL: 1 hour — auto-expires, resets on process restart
+
+OHLCV_CACHE_TTL_SECONDS = 3600
+_ohlcv_cache: dict[str, dict] = {}
+
+
+def _ohlcv_cache_key(symbol: str, days: int) -> str:
+    return f"{symbol.upper()}_{days}"
+
+
+def _is_ohlcv_cache_valid(key: str) -> bool:
+    entry = _ohlcv_cache.get(key)
+    if entry is None:
+        return False
+    age = (datetime.now(tz=timezone.utc) - entry["cached_at"]).total_seconds()
+    return age < OHLCV_CACHE_TTL_SECONDS
+
+
+# ── MCP Tools ─────────────────────────────────────────────────────────────────
 
 @mcp.tool()
 def fetch_price_history(symbol: str, start: str, end: str, source: str = "VCI") -> dict:
@@ -144,6 +168,111 @@ def query_db(sql: str) -> dict:
     """
     rows = _query_db(sql)
     return {"rows": len(rows), "data": rows}
+
+
+@mcp.tool()
+def get_ohlcv(symbol: str, days: int = 30) -> str:
+    """
+    Return OHLCV price data for a symbol from the last N days.
+
+    Results are cached in RAM for 1 hour — repeated calls within the same
+    session return instantly without hitting the database.
+
+    Use this instead of query_db when you need price history for analysis,
+    charting, or dashboard display.
+
+    Args:
+        symbol: Stock ticker e.g. 'VCB', 'ACB'
+        days:   Number of calendar days to look back (default 30)
+
+    Returns:
+        JSON with OHLCV rows sorted by date ascending, row count,
+        and whether the result came from RAM cache or database.
+    """
+    sym = symbol.upper()
+    key = _ohlcv_cache_key(sym, days)
+
+    # ── RAM cache hit ──────────────────────────────────────────────────────
+    if _is_ohlcv_cache_valid(key):
+        logger.info(f"Cache hit (RAM): OHLCV for {sym} days={days}")
+        entry = _ohlcv_cache[key]
+        return json.dumps(
+            {
+                "symbol": sym,
+                "days": days,
+                "rows": len(entry["data"]),
+                "from_cache": True,
+                "data": entry["data"],
+            },
+            ensure_ascii=False,
+            default=str,
+        )
+
+    # ── DB query + populate RAM cache ──────────────────────────────────────
+    logger.info(f"Cache miss (RAM): loading OHLCV for {sym} days={days} from DB")
+    data = _fetch_ohlcv(sym, days)
+
+    _ohlcv_cache[key] = {
+        "data": data,
+        "cached_at": datetime.now(tz=timezone.utc),
+    }
+    logger.info(f"Cached OHLCV for {sym} days={days} — {len(data)} rows, TTL {OHLCV_CACHE_TTL_SECONDS}s")
+
+    return json.dumps(
+        {
+            "symbol": sym,
+            "days": days,
+            "rows": len(data),
+            "from_cache": False,
+            "data": data,
+        },
+        ensure_ascii=False,
+        default=str,
+    )
+
+
+@mcp.tool()
+def clear_ohlcv_cache(symbol: str = "") -> str:
+    """
+    Manually clear the OHLCV RAM cache.
+
+    If symbol is provided, clears only that symbol's cache entries.
+    If symbol is empty, clears the entire OHLCV cache.
+
+    Args:
+        symbol: Stock ticker to clear (optional). Leave empty to clear all.
+
+    Returns:
+        JSON with number of entries cleared.
+    """
+    if symbol:
+        sym = symbol.upper()
+        keys_cleared = [k for k in _ohlcv_cache if k.startswith(f"{sym}_")]
+        for k in keys_cleared:
+            del _ohlcv_cache[k]
+        logger.info(f"OHLCV RAM cache cleared for {sym}: {keys_cleared}")
+        return json.dumps(
+            {
+                "status": "cleared",
+                "symbol": sym,
+                "entries_cleared": len(keys_cleared),
+                "keys": keys_cleared,
+            },
+            ensure_ascii=False,
+        )
+    else:
+        keys_cleared = list(_ohlcv_cache.keys())
+        _ohlcv_cache.clear()
+        logger.info(f"OHLCV RAM cache fully cleared: {len(keys_cleared)} entries")
+        return json.dumps(
+            {
+                "status": "cleared",
+                "symbol": "all",
+                "entries_cleared": len(keys_cleared),
+                "keys": keys_cleared,
+            },
+            ensure_ascii=False,
+        )
 
 
 @mcp.tool()
@@ -360,7 +489,7 @@ def analyze_symbol(symbol: str) -> str:
 @mcp.tool()
 def clear_analyst_cache() -> str:
     """
-    Manually clear the in-process RAM cache for price history.
+    Manually clear the in-process RAM cache for price history (analyst module).
 
     Use this if you suspect stale data is being served from memory,
     or after a remote deployment where the cache may be inconsistent.
@@ -372,7 +501,7 @@ def clear_analyst_cache() -> str:
     """
     symbols_cleared = list(_price_cache.keys())
     _price_cache.clear()
-    logger.info(f"RAM cache manually cleared — {len(symbols_cleared)} symbol(s): {symbols_cleared}")
+    logger.info(f"Analyst RAM cache manually cleared — {len(symbols_cleared)} symbol(s): {symbols_cleared}")
     return json.dumps(
         {
             "status": "cleared",

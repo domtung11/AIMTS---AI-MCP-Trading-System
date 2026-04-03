@@ -169,7 +169,7 @@ if __name__ == "__main__":
         ),
         id="cache_clear",
         name="RAM Cache Clear",
-        misfire_grace_time=300,
+        misfire_grace_time=3600,
         coalesce=True,
     )
 
@@ -184,7 +184,7 @@ if __name__ == "__main__":
         ),
         id="eod_fetch",
         name="EOD Price Fetch",
-        misfire_grace_time=300,
+        misfire_grace_time=3600,
         coalesce=True,
     )
 

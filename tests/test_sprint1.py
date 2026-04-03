@@ -231,6 +231,46 @@ class TestStorage:
             rows = query_db("SELECT * FROM price_history WHERE symbol='NONE'")
             assert rows == []
 
+    def test_fetch_ohlcv_returns_list(self):
+        """fetch_ohlcv returns a list of dicts with OHLCV fields."""
+        fake_rows = [
+            {"date": "2026-04-01", "open": 80.0, "high": 82.0,
+             "low": 79.0, "close": 81.0, "volume": 1_000_000, "source": "VCI"},
+            {"date": "2026-04-02", "open": 81.0, "high": 83.0,
+             "low": 80.0, "close": 82.0, "volume": 1_200_000, "source": "VCI"},
+        ]
+        mock_conn, mock_cur = stub_psycopg2(fetchall_val=fake_rows)
+        with patch("modules.storage.get_db_connection", return_value=mock_conn):
+            from modules.storage import fetch_ohlcv
+            result = fetch_ohlcv("VCB", days=30)
+        assert isinstance(result, list)
+        assert len(result) == 2
+        assert result[0]["close"] == 81.0
+
+    def test_fetch_ohlcv_empty_when_no_data(self):
+        """fetch_ohlcv returns empty list when DB has no rows."""
+        mock_conn, mock_cur = stub_psycopg2(fetchall_val=[])
+        with patch("modules.storage.get_db_connection", return_value=mock_conn):
+            from modules.storage import fetch_ohlcv
+            result = fetch_ohlcv("UNKNOWN", days=30)
+        assert result == []
+
+    def test_fetch_ohlcv_uppercase_symbol(self):
+        """fetch_ohlcv uppercases the symbol before querying."""
+        mock_conn, mock_cur = stub_psycopg2(fetchall_val=[])
+        with patch("modules.storage.get_db_connection", return_value=mock_conn):
+            from modules.storage import fetch_ohlcv
+            fetch_ohlcv("vcb", days=30)
+        call_args = mock_cur.execute.call_args
+        assert "VCB" in call_args[0][1]
+
+    def test_fetch_ohlcv_returns_empty_on_db_error(self):
+        """fetch_ohlcv returns empty list gracefully on DB exception."""
+        with patch("modules.storage.get_db_connection", side_effect=Exception("DB down")):
+            from modules.storage import fetch_ohlcv
+            result = fetch_ohlcv("VCB", days=30)
+        assert result == []
+
 
 # ─── Auth tests ──────────────────────────────────────────────────────────────
 

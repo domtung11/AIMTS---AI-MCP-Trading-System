@@ -56,13 +56,45 @@ def upsert_price_history(df: pd.DataFrame, symbol: str, source: str = "VCI") -> 
 
         duration_ms = int((time.time() - start_ms) * 1000)
         _log_fetch(symbol, "success", rows, None, source, duration_ms)
-        logger.info(f"Upsert {rows} hàng cho {symbol} trong {duration_ms}ms")
+        logger.info(f"Upsert {rows} rows for {symbol} in {duration_ms}ms")
         return rows
 
     except Exception as e:
         _log_fetch(symbol, "error", 0, str(e), source)
-        logger.error(f"upsert_price_history({symbol}) lỗi: {e}")
+        logger.error(f"upsert_price_history({symbol}) error: {e}")
         raise
+
+
+def fetch_ohlcv(symbol: str, days: int = 30) -> list[dict]:
+    """
+    Fetch OHLCV rows from price_history for a symbol.
+
+    Args:
+        symbol: Stock ticker e.g. 'VCB'
+        days:   Number of calendar days to look back (default 30)
+
+    Returns:
+        List of dicts: time, open, high, low, close, volume, source
+        Sorted by time ascending.
+    """
+    sql = """
+        SELECT
+            time::date  AS date,
+            open, high, low, close, volume, source
+        FROM price_history
+        WHERE symbol = %s
+          AND time >= CURRENT_DATE - INTERVAL '%s days'
+        ORDER BY time ASC
+    """
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql, (symbol.upper(), days))
+                rows = cur.fetchall()
+        return [dict(r) for r in rows]
+    except Exception as exc:
+        logger.error(f"fetch_ohlcv({symbol}, {days}) error: {exc}")
+        return []
 
 
 def _log_fetch(
@@ -95,7 +127,7 @@ def _log_fetch(
                 )
             conn.commit()
     except Exception as log_err:
-        logger.error(f"Không thể ghi fetch_log: {log_err}")
+        logger.error(f"Cannot write fetch_log: {log_err}")
 
 
 def get_latest_fetch(symbol: str) -> dict:
@@ -148,10 +180,10 @@ def query_db(sql: str) -> list[dict]:
     normalized = sql.strip().upper()
     forbidden = ("INSERT", "UPDATE", "DELETE", "DROP", "TRUNCATE", "ALTER", "CREATE")
     if not normalized.startswith("SELECT"):
-        raise ValueError("Chỉ chấp nhận câu truy vấn SELECT")
+        raise ValueError("Only SELECT queries are allowed")
     for kw in forbidden:
         if kw in normalized:
-            raise ValueError(f"Từ khoá '{kw}' không được phép trong query_db")
+            raise ValueError(f"Keyword '{kw}' is not allowed in query_db")
 
     with get_db_connection() as conn:
         with conn.cursor() as cur:
