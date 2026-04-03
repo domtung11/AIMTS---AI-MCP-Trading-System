@@ -1,0 +1,8 @@
+{
+  "symbols": [
+    "VCB", "VNM", "FPT", "HPG", "VIC", "TCB", "MWG",
+    "BID", "CTG", "MBB", "VPB", "ACB", "STB", "HDB", "VIB", "MSB"
+    ],
+  "source": "VCI",
+  "updated_at": "2026-04-02T00:00:00"
+}

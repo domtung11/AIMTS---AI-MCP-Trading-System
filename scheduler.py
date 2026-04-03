@@ -1,0 +1,159 @@
+"""
+scheduler.py -- Standalone APScheduler process.
+
+Run this SEPARATELY from server.py:
+  python scheduler.py
+
+It fires run_eod_job() every trading day at 15:00 ICT (Asia/Ho_Chi_Minh).
+Results are logged to:
+  - logs/scheduler.log  (file, persistent, rotating 5MB x 3)
+  - stderr              (terminal, real-time)
+  - PostgreSQL          (scheduler_run + fetch_log tables)
+
+NOTE: This process does NOT communicate with server.py via any IPC.
+Both processes share the same PostgreSQL database and watchlist.json.
+"""
+
+import os
+import sys
+import logging
+from pathlib import Path
+from logging.handlers import RotatingFileHandler
+
+# -- Encoding fix (Windows CP1252 -> UTF-8) ------------------------------------
+os.environ["PYTHONIOENCODING"] = "utf-8"
+sys.stdout.reconfigure(encoding="utf-8")
+sys.stderr.reconfigure(encoding="utf-8")
+
+# -- Add project root so `modules.*` imports work ------------------------------
+sys.path.insert(0, str(Path(__file__).parent))
+
+# -- Log directory -------------------------------------------------------------
+LOG_DIR = Path(__file__).parent / "logs"
+LOG_DIR.mkdir(exist_ok=True)
+LOG_FILE = LOG_DIR / "scheduler.log"
+
+LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+LOG_DATE   = "%Y-%m-%d %H:%M:%S"
+
+# -- Root logger ---------------------------------------------------------------
+root_logger = logging.getLogger()
+root_logger.setLevel(logging.INFO)
+
+# Handler 1: stderr (terminal, real-time)
+stderr_handler = logging.StreamHandler(sys.stderr)
+stderr_handler.setFormatter(logging.Formatter(LOG_FORMAT, datefmt=LOG_DATE))
+root_logger.addHandler(stderr_handler)
+
+# Handler 2: rotating file (max 5MB x 3 files = 15MB total)
+file_handler = RotatingFileHandler(
+    LOG_FILE,
+    maxBytes=5 * 1024 * 1024,
+    backupCount=3,
+    encoding="utf-8",
+)
+file_handler.setFormatter(logging.Formatter(LOG_FORMAT, datefmt=LOG_DATE))
+root_logger.addHandler(file_handler)
+
+logger = logging.getLogger("scheduler")
+
+# -- Imports -------------------------------------------------------------------
+from modules.auth import startup, get_db_connection  # noqa: E402
+
+
+def _run_migration_002() -> None:
+    """Apply migrations/002_scheduler.sql if not already applied."""
+    sql_path = Path(__file__).parent / "migrations" / "002_scheduler.sql"
+    if not sql_path.exists():
+        logger.warning("migrations/002_scheduler.sql not found -- skipping")
+        return
+    sql = sql_path.read_text(encoding="utf-8")
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql)
+            conn.commit()
+        logger.info("Migration 002 applied (or already exists)")
+    except Exception as exc:
+        logger.error(f"Migration 002 failed: {exc}")
+        raise
+
+
+from apscheduler.schedulers.blocking import BlockingScheduler  # noqa: E402
+from apscheduler.triggers.cron import CronTrigger             # noqa: E402
+import pytz                                                    # noqa: E402
+
+from modules.eod_job import run_eod_job                       # noqa: E402
+from modules.watchlist import get_symbols                      # noqa: E402
+
+ICT = pytz.timezone("Asia/Ho_Chi_Minh")
+
+
+def scheduled_eod():
+    """Wrapper called by APScheduler -- triggered_by='scheduler'."""
+    symbols = get_symbols()
+    logger.info("=" * 60)
+    logger.info("EOD job triggered by scheduler")
+    logger.info(f"Watchlist: {len(symbols)} symbols -- {', '.join(symbols)}")
+    logger.info("=" * 60)
+
+    try:
+        result = run_eod_job(triggered_by="scheduler")
+
+        logger.info("-" * 60)
+        logger.info(f"Date        : {result.get('date')}")
+        logger.info(f"Status      : {result.get('status', '').upper()}")
+        logger.info(f"Method      : {result.get('fetch_method', 'sequential')}")
+        logger.info(f"Total       : {result.get('symbols_total')} symbols")
+        logger.info(f"Success ({result.get('symbols_success'):>2}) : {result.get('success', [])}")
+        logger.info(f"Failed  ({result.get('symbols_failed'):>2}) : {result.get('failed', [])}")
+        logger.info(f"Duration    : {result.get('duration_ms')} ms")
+
+        if result.get("status") == "skipped":
+            logger.info(f"Skip reason : {result.get('reason')}")
+
+        logger.info("-" * 60)
+
+    except Exception as exc:
+        logger.error(f"Scheduled EOD job raised an exception: {exc}", exc_info=True)
+
+
+if __name__ == "__main__":
+    logger.info("=" * 60)
+    logger.info("VnStock Scheduler starting")
+    logger.info(f"Log file    : {LOG_FILE}")
+    logger.info("=" * 60)
+
+    # Auth + DB init (migrations 001)
+    startup()
+
+    # Migration 002 (scheduler_run table)
+    _run_migration_002()
+
+    # Log watchlist on startup
+    symbols = get_symbols()
+    logger.info(f"Watchlist   : {len(symbols)} symbols -- {', '.join(symbols)}")
+    logger.info("EOD job scheduled -- runs Mon-Fri at 15:00 ICT")
+    logger.info("Press Ctrl+C to stop")
+
+    # Build scheduler
+    scheduler = BlockingScheduler(timezone=ICT)
+    scheduler.add_job(
+        scheduled_eod,
+        trigger=CronTrigger(
+            hour=15,
+            minute=0,
+            timezone=ICT,
+            day_of_week="mon-fri",
+        ),
+        id="eod_fetch",
+        name="EOD Price Fetch",
+        misfire_grace_time=300,
+        coalesce=True,
+    )
+
+    try:
+        scheduler.start()
+    except (KeyboardInterrupt, SystemExit):
+        logger.info("Scheduler stopped by user")
+        logger.info("=" * 60)

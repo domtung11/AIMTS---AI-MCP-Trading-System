@@ -1,0 +1,9 @@
+tunnel: <TUNNEL_ID>
+credentials-file: /home/<USER>/.cloudflared/<TUNNEL_ID>.json
+
+ingress:
+  - hostname: mcp.yourdomain.com
+    service: http://localhost:8000
+    originRequest:
+      noTLSVerify: false
+  - service: http_status:404

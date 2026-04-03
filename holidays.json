@@ -1,0 +1,59 @@
+{
+  "_readme": "Vietnamese stock exchange holidays. Update manually each year based on government announcements. All dates in YYYY-MM-DD (Gregorian calendar). Lunar calendar holidays (Tet, Hung Kings) must be converted each year.",
+  "_source": "https://thuvienphapluat.vn (government decrees on public holidays)",
+  "_last_updated": "2025-01-01",
+  "2025": [
+    "2025-01-01",
+    "2025-01-27",
+    "2025-01-28",
+    "2025-01-29",
+    "2025-01-30",
+    "2025-01-31",
+    "2025-04-07",
+    "2025-04-30",
+    "2025-05-01",
+    "2025-09-01",
+    "2025-09-02",
+    "2025-09-03"
+  ],
+  "2025_notes": {
+    "2025-01-01": "New Year's Day",
+    "2025-01-27": "Tet Holiday (lunar 28/12)",
+    "2025-01-28": "Tet Eve (lunar 29/12)",
+    "2025-01-29": "Tet New Year (lunar 1/1)",
+    "2025-01-30": "Tet Holiday (lunar 2/1)",
+    "2025-01-31": "Tet Holiday (lunar 3/1)",
+    "2025-04-07": "Hung Kings Commemoration (lunar 10/3)",
+    "2025-04-30": "Reunification Day",
+    "2025-05-01": "International Labour Day",
+    "2025-09-01": "National Day bridge",
+    "2025-09-02": "National Day",
+    "2025-09-03": "National Day bridge"
+  },
+  "2026": [
+    "2026-01-01",
+    "2026-02-16",
+    "2026-02-17",
+    "2026-02-18",
+    "2026-02-19",
+    "2026-02-20",
+    "2026-03-27",
+    "2026-04-30",
+    "2026-05-01",
+    "2026-09-02",
+    "2026-09-03"
+  ],
+  "2026_notes": {
+    "2026-01-01": "New Year's Day",
+    "2026-02-16": "Tet Holiday (lunar 28/12)",
+    "2026-02-17": "Tet Eve (lunar 29/12)",
+    "2026-02-18": "Tet New Year (lunar 1/1)",
+    "2026-02-19": "Tet Holiday (lunar 2/1)",
+    "2026-02-20": "Tet Holiday (lunar 3/1)",
+    "2026-03-27": "Hung Kings Commemoration (lunar 10/3)",
+    "2026-04-30": "Reunification Day",
+    "2026-05-01": "International Labour Day",
+    "2026-09-02": "National Day",
+    "2026-09-03": "National Day bridge"
+  }
+}

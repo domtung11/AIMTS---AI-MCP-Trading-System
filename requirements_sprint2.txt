@@ -1,0 +1,8 @@
+# =============================================================================
+# SPRINT 2 — packages cần thêm vào requirements.txt hiện tại
+# Chạy: python -m pip install -r requirements_sprint2.txt
+# (dùng full path đến .venv\Scripts\python.exe như Sprint 1)
+# =============================================================================
+
+APScheduler>=3.10.4
+pytz>=2024.1

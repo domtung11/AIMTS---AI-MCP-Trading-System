@@ -1,0 +1,25 @@
+# Secrets — NEVER commit
+.env
+*.key
+*.pem
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# Data files
+*.parquet
+*.csv
+data/
+logs/
+
+# IDE
+.vscode/
+.idea/
+.DS_Store
+
+# Cloudflare
+cloudflared/*.json

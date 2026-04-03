@@ -1,0 +1,360 @@
+import sys
+import os
+import logging
+import json  
+from modules.watchlist import add_symbol, remove_symbol, load_watchlist
+from modules.eod_job import run_eod_job
+from modules.holiday import get_upcoming_holidays
+from modules.analyst import get_latest_signals, get_latest_price, compute_signals
+
+# Fix Windows encoding FIRST before anything else
+os.environ["PYTHONIOENCODING"] = "utf-8"
+if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8')
+if hasattr(sys.stderr, 'reconfigure'):
+    sys.stderr.reconfigure(encoding='utf-8')
+
+from config import get_settings
+from modules.auth import startup
+from modules.fetcher import (
+    fetch_price_history as _fetch_price,
+    fetch_company_info as _fetch_company,
+    fetch_financial_report as _fetch_finance,
+    fetch_price_board as _fetch_board,
+)
+from modules.storage import (
+    upsert_price_history,
+    get_latest_fetch as _get_latest,
+    get_cache_status as _get_cache,
+    query_db as _query_db,
+)
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    stream=sys.stderr,
+)
+logger = logging.getLogger(__name__)
+settings = get_settings()
+
+try:
+    from mcp.server.fastmcp import FastMCP
+except ImportError:
+    from fastmcp import FastMCP
+
+mcp = FastMCP("vnstock-mcp")
+
+
+@mcp.tool()
+def fetch_price_history(symbol: str, start: str, end: str, source: str = "VCI") -> dict:
+    """Get historical OHLCV price data and save to PostgreSQL.
+    Args:
+        symbol: Stock ticker e.g. 'VCB', 'ACB'
+        start: Start date YYYY-MM-DD
+        end: End date YYYY-MM-DD
+        source: Data source VCI or KBS
+    """
+    df = _fetch_price(symbol, start, end, source)
+    if df.empty:
+        return {"symbol": symbol, "rows": 0, "message": "No data"}
+    rows = upsert_price_history(df, symbol, source)
+    latest_close = float(df["close"].iloc[-1]) if "close" in df.columns else None
+    return {
+        "symbol": symbol.upper(),
+        "rows_saved": rows,
+        "date_from": str(df["time"].min())[:10] if "time" in df.columns else start,
+        "date_to": str(df["time"].max())[:10] if "time" in df.columns else end,
+        "latest_close": latest_close,
+        "source": source,
+    }
+
+
+@mcp.tool()
+def fetch_company_info(symbol: str, source: str = "VCI") -> dict:
+    """Get company overview information.
+    Args:
+        symbol: Stock ticker
+        source: Data source
+    """
+    info = _fetch_company(symbol, source)
+    return info if info else {"symbol": symbol, "message": "Not found"}
+
+
+@mcp.tool()
+def fetch_financial_report(symbol: str, report: str = "income", period: str = "year", source: str = "VCI") -> dict:
+    """Get financial report data.
+    Args:
+        symbol: Stock ticker
+        report: income | balance | cashflow
+        period: year | quarter
+        source: Data source
+    """
+    df = _fetch_finance(symbol, report, period, source)
+    if df.empty:
+        return {"symbol": symbol, "report": report, "rows": 0}
+    return {
+        "symbol": symbol.upper(),
+        "report": report,
+        "period": period,
+        "rows": len(df),
+        "data": df.to_dict(orient="records"),
+    }
+
+
+@mcp.tool()
+def fetch_price_board(symbols: list[str], source: str = "VCI") -> dict:
+    """Get realtime price board for multiple symbols.
+    Args:
+        symbols: List of tickers e.g. ['VCB', 'ACB', 'TCB']
+        source: Data source
+    """
+    df = _fetch_board(symbols, source)
+    if df.empty:
+        return {"symbols": symbols, "rows": 0}
+    return {
+        "symbols": [s.upper() for s in symbols],
+        "rows": len(df),
+        "data": df.to_dict(orient="records"),
+    }
+
+
+@mcp.tool()
+def get_latest_fetch(symbol: str) -> dict:
+    """Get info about the last fetch for a symbol.
+    Args:
+        symbol: Stock ticker
+    """
+    return _get_latest(symbol)
+
+
+@mcp.tool()
+def get_cache_status(symbol: str) -> dict:
+    """Check existing price_history data for a symbol.
+    Args:
+        symbol: Stock ticker
+    """
+    return _get_cache(symbol)
+
+
+@mcp.tool()
+def query_db(sql: str) -> dict:
+    """Run a SELECT query on PostgreSQL. Only SELECT allowed.
+    Args:
+        sql: SELECT statement only
+    """
+    rows = _query_db(sql)
+    return {"rows": len(rows), "data": rows}
+
+@mcp.tool()
+def add_to_watchlist(symbol: str) -> str:
+    """
+    Add a stock symbol to the watchlist.
+
+    Args:
+        symbol: Stock ticker, e.g. 'TCB', 'MWG'
+
+    Returns:
+        JSON with status ('added' | 'already_exists'), symbol, and current watchlist.
+    """
+    result = add_symbol(symbol)
+    return json.dumps(result, ensure_ascii=False)
+
+
+@mcp.tool()
+def remove_from_watchlist(symbol: str) -> str:
+    """
+    Remove a stock symbol from the watchlist.
+
+    Args:
+        symbol: Stock ticker to remove, e.g. 'VIC'
+
+    Returns:
+        JSON with status ('removed' | 'not_found'), symbol, and current watchlist.
+    """
+    result = remove_symbol(symbol)
+    return json.dumps(result, ensure_ascii=False)
+
+
+@mcp.tool()
+def trigger_eod_fetch(force: bool = False) -> str:
+    """
+    Manually trigger the EOD price fetch for all symbols in the watchlist.
+ 
+    Fetches today's OHLCV data for every symbol, upserts into price_history,
+    and logs the run to scheduler_run table.
+ 
+    Args:
+        force: If True, fetch even on weekends or public holidays.
+               Use this for manual backfill if the scheduler missed a day.
+               Default is False (respects the trading calendar).
+ 
+    Returns:
+        JSON summary with status, fetch_method (pipeline/sequential),
+        per-symbol success/fail lists, and duration.
+    """
+    result = run_eod_job(triggered_by="manual", force=force)
+    return json.dumps(result, ensure_ascii=False, default=str)
+
+@mcp.tool()
+def get_scheduler_status(limit: int = 10) -> str:
+    """
+    Show recent EOD scheduler run history and upcoming market closures.
+ 
+    Args:
+        limit: Number of recent runs to return (default 10, max 50)
+ 
+    Returns:
+        JSON with:
+          - watchlist: current symbols and source
+          - recent_runs: last N scheduler_run records (newest first)
+          - upcoming_holidays: public holidays in the next 30 days
+    """
+    limit = min(max(1, limit), 50)
+ 
+    watchlist = load_watchlist()
+    upcoming = get_upcoming_holidays(days_ahead=30)
+ 
+    try:
+        from modules.auth import get_db_connection
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT
+                        id,
+                        run_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS run_at_ict,
+                        triggered_by,
+                        symbols_total,
+                        symbols_success,
+                        symbols_failed,
+                        duration_ms,
+                        status,
+                        error_message
+                    FROM scheduler_run
+                    ORDER BY run_at DESC
+                    LIMIT %s
+                    """,
+                    (limit,),
+                )
+                rows = cur.fetchall()
+        recent_runs = [dict(r) for r in rows]
+    except Exception as exc:
+        recent_runs = []
+        logger.warning(f"Could not query scheduler_run: {exc}")
+ 
+    return json.dumps(
+        {
+            "watchlist": watchlist,
+            "recent_runs": recent_runs,
+            "total_runs_shown": len(recent_runs),
+            "upcoming_holidays": upcoming,
+        },
+        ensure_ascii=False,
+        default=str,
+    )
+
+@mcp.tool()
+def get_signals(symbol: str, days: int = 30) -> str:
+    """
+    Return RSI and MACD signals stored in the database for a symbol.
+
+    Args:
+        symbol: Stock ticker e.g. 'VCB', 'ACB'
+        days:   Number of calendar days to look back (default 30)
+
+    Returns:
+        JSON with signal rows: date, indicator, value, signal_label
+    """
+    rows = get_latest_signals(symbol, days=days)
+    return json.dumps(
+        {
+            "symbol": symbol.upper(),
+            "days": days,
+            "count": len(rows),
+            "signals": rows,
+        },
+        ensure_ascii=False,
+        default=str,
+    )
+
+
+@mcp.tool()
+def analyze_symbol(symbol: str) -> str:
+    """
+    Return a combined analysis snapshot for a symbol:
+    latest price + most recent RSI and MACD signals.
+
+    If signals are missing (e.g. first run before EOD job), computes them
+    on-the-fly from price_history.
+
+    Args:
+        symbol: Stock ticker e.g. 'VCB', 'HPG'
+
+    Returns:
+        JSON with price summary and signal labels ready for reporting.
+    """
+    price = get_latest_price(symbol)
+    signals_rows = get_latest_signals(symbol, days=7)
+
+    # Group signals by indicator for easy lookup
+    signal_map: dict = {}
+    for row in signals_rows:
+        ind = row.get("indicator", "")
+        if ind not in signal_map:
+            signal_map[ind] = row
+
+    # If no signals in DB yet, compute on-the-fly
+    if not signal_map:
+        logger.info(f"No signals in DB for {symbol} — computing on-the-fly")
+        try:
+            fresh = compute_signals(symbol)
+            signal_map["RSI"] = {
+                "indicator": "RSI",
+                "value": fresh.get("rsi_value"),
+                "signal_label": fresh.get("rsi_label"),
+                "signal_date": fresh.get("signal_date"),
+            }
+            signal_map["MACD"] = {
+                "indicator": "MACD",
+                "value": fresh.get("macd_value"),
+                "signal_label": fresh.get("macd_label"),
+                "signal_date": fresh.get("signal_date"),
+            }
+        except Exception as exc:
+            logger.error(f"on-the-fly compute_signals({symbol}) failed: {exc}")
+
+    rsi = signal_map.get("RSI", {})
+    macd = signal_map.get("MACD", {})
+
+    result = {
+        "symbol": symbol.upper(),
+        "price": {
+            "date":   str(price.get("date", "N/A")),
+            "close":  float(price["close"]) if price.get("close") else None,
+            "open":   float(price["open"])  if price.get("open")  else None,
+            "high":   float(price["high"])  if price.get("high")  else None,
+            "low":    float(price["low"])   if price.get("low")   else None,
+            "volume": int(price["volume"])  if price.get("volume") else None,
+        },
+        "rsi": {
+            "value":        rsi.get("value"),
+            "label":        rsi.get("signal_label", "N/A"),
+            "signal_date":  str(rsi.get("signal_date", "N/A")),
+        },
+        "macd": {
+            "value":        macd.get("value"),
+            "label":        macd.get("signal_label", "N/A"),
+            "signal_date":  str(macd.get("signal_date", "N/A")),
+        },
+        "summary": (
+            f"{symbol.upper()} close={price.get('close', '?')} | "
+            f"RSI={rsi.get('value', '?')}({rsi.get('signal_label', '?')}) | "
+            f"MACD={macd.get('signal_label', '?')}"
+        ),
+    }
+
+    return json.dumps(result, ensure_ascii=False, default=str)
+
+if __name__ == "__main__":
+    startup()
+    mcp.run()
