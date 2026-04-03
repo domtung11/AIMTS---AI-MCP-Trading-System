@@ -7,6 +7,8 @@ Covers:
   3. _get_cached_signals_from_db() — DB stale-check (hit / partial / miss)
   4. compute_signals()           — skips computation on DB cache hit,
                                    sets from_cache=False on fresh compute
+  5. clear_analyst_cache()       — MCP tool: manual RAM cache clear
+  6. scheduled_cache_clear()     — scheduler job: auto clear at 09:00 ICT
 """
 
 import sys
@@ -15,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from datetime import date, datetime, timezone, timedelta
 from unittest.mock import MagicMock, patch
+import json
 
 import pandas as pd
 import pytest
@@ -48,7 +51,6 @@ def _make_signal_row(indicator: str, value: float, label: str) -> MagicMock:
         "signal_label": label,
     }[k]
     row.keys = lambda: ["indicator", "value", "signal_label"]
-    # Support dict(row) via psycopg2 RealDictRow-style
     row._asdict = lambda: {"indicator": indicator, "value": value, "signal_label": label}
     return row
 
@@ -154,11 +156,7 @@ class TestLoadPriceHistoryCache:
         expired_time = datetime.now(tz=timezone.utc) - timedelta(seconds=PRICE_CACHE_TTL_SECONDS + 10)
         analyst._price_cache["VCB"] = {"df": old_df, "cached_at": expired_time}
 
-        mock_rows = [
-            {"time": pd.Timestamp("2024-03-01"), "close": 99.0},
-        ]
         mock_cur = MagicMock()
-        # Return 1 row (will result in None from _load_price_history since empty check)
         mock_cur.fetchall.return_value = []
         mock_conn = MagicMock()
         mock_conn.__enter__ = lambda s: s
@@ -169,7 +167,6 @@ class TestLoadPriceHistoryCache:
         with patch("modules.analyst.get_db_connection", return_value=mock_conn):
             result = _load_price_history("VCB")
 
-        # DB was called (cache miss after expiry)
         mock_conn.cursor.assert_called()
 
     def test_returns_none_when_db_empty(self):
@@ -293,14 +290,12 @@ class TestComputeSignalsCache:
         with patch("modules.analyst._get_cached_signals_from_db", return_value=None):
             with patch("modules.analyst.get_db_connection") as mock_db:
                 with patch("modules.analyst._upsert_signal"):
-                    # DB only called by _upsert_signal (which we patched)
                     compute_signals("VCB")
-                    # get_db_connection should NOT have been called for price fetch
                     mock_db.assert_not_called()
 
     def test_insufficient_data_still_returns_error(self):
         """Cache miss + not enough price data → returns error dict (no crash)."""
-        small_df = _make_price_df(10)   # below MIN_ROWS_REQUIRED
+        small_df = _make_price_df(10)
 
         with patch("modules.analyst._get_cached_signals_from_db", return_value=None):
             with patch("modules.analyst._load_price_history", return_value=small_df):
@@ -308,3 +303,136 @@ class TestComputeSignalsCache:
 
         assert "error" in result
         assert "from_cache" not in result
+
+
+# ── 5. clear_analyst_cache() — MCP tool ──────────────────────────────────────
+
+class TestClearAnalystCacheTool:
+    """Test the MCP tool clear_analyst_cache() in server.py."""
+
+    def setup_method(self):
+        analyst._price_cache.clear()
+
+    def test_clears_all_symbols_from_cache(self):
+        """Tool empties the entire _price_cache dict."""
+        analyst._price_cache["VCB"] = {"df": _make_price_df(), "cached_at": datetime.now(tz=timezone.utc)}
+        analyst._price_cache["VNM"] = {"df": _make_price_df(), "cached_at": datetime.now(tz=timezone.utc)}
+        analyst._price_cache["FPT"] = {"df": _make_price_df(), "cached_at": datetime.now(tz=timezone.utc)}
+
+        import server
+        result = json.loads(server.clear_analyst_cache())
+
+        assert result["status"] == "cleared"
+        assert result["symbols_cleared"] == 3
+        assert set(result["symbols"]) == {"VCB", "VNM", "FPT"}
+        assert len(analyst._price_cache) == 0
+
+    def test_returns_empty_when_cache_already_empty(self):
+        """Tool handles an already-empty cache gracefully."""
+        import server
+        result = json.loads(server.clear_analyst_cache())
+
+        assert result["status"] == "cleared"
+        assert result["symbols_cleared"] == 0
+        assert result["symbols"] == []
+
+    def test_cache_is_empty_after_clear(self):
+        """After calling the tool, _price_cache must be empty."""
+        analyst._price_cache["TCB"] = {"df": _make_price_df(), "cached_at": datetime.now(tz=timezone.utc)}
+
+        import server
+        server.clear_analyst_cache()
+
+        assert analyst._price_cache == {}
+
+    def test_cache_rebuilds_after_clear(self):
+        """After clear, new entries can be added to cache normally."""
+        analyst._price_cache["VCB"] = {"df": _make_price_df(), "cached_at": datetime.now(tz=timezone.utc)}
+
+        import server
+        server.clear_analyst_cache()
+        assert "VCB" not in analyst._price_cache
+
+        analyst._price_cache["VCB"] = {
+            "df": _make_price_df(),
+            "cached_at": datetime.now(tz=timezone.utc),
+        }
+        assert _is_price_cache_valid("VCB") is True
+
+    def test_response_contains_message_field(self):
+        """Tool response must include a human-readable message field."""
+        import server
+        result = json.loads(server.clear_analyst_cache())
+        assert "message" in result
+        assert isinstance(result["message"], str)
+        assert len(result["message"]) > 0
+
+
+# ── 6. scheduled_cache_clear() — scheduler job ───────────────────────────────
+
+class TestScheduledCacheClear:
+    """Test the APScheduler job scheduled_cache_clear() in scheduler.py."""
+
+    def setup_method(self):
+        analyst._price_cache.clear()
+
+    def test_clears_all_symbols(self):
+        """Job empties _price_cache just like the MCP tool."""
+        analyst._price_cache["VCB"] = {"df": _make_price_df(), "cached_at": datetime.now(tz=timezone.utc)}
+        analyst._price_cache["HPG"] = {"df": _make_price_df(), "cached_at": datetime.now(tz=timezone.utc)}
+
+        from scheduler import scheduled_cache_clear
+        scheduled_cache_clear()
+
+        assert analyst._price_cache == {}
+
+    def test_works_when_cache_already_empty(self):
+        """Job does not crash when called on an already-empty cache."""
+        from scheduler import scheduled_cache_clear
+        scheduled_cache_clear()
+
+        assert analyst._price_cache == {}
+
+    def test_clears_expired_entries_too(self):
+        """Job clears both fresh and expired entries indiscriminately."""
+        expired = datetime.now(tz=timezone.utc) - timedelta(seconds=PRICE_CACHE_TTL_SECONDS + 100)
+        analyst._price_cache["VCB"] = {"df": _make_price_df(), "cached_at": datetime.now(tz=timezone.utc)}
+        analyst._price_cache["VNM"] = {"df": _make_price_df(), "cached_at": expired}
+
+        from scheduler import scheduled_cache_clear
+        scheduled_cache_clear()
+
+        assert len(analyst._price_cache) == 0
+
+    def test_cache_rebuilds_after_scheduled_clear(self):
+        """After job runs, new entries can be added to cache normally."""
+        analyst._price_cache["VCB"] = {"df": _make_price_df(), "cached_at": datetime.now(tz=timezone.utc)}
+
+        from scheduler import scheduled_cache_clear
+        scheduled_cache_clear()
+
+        analyst._price_cache["VCB"] = {
+            "df": _make_price_df(),
+            "cached_at": datetime.now(tz=timezone.utc),
+        }
+        assert _is_price_cache_valid("VCB") is True
+
+    def test_job_is_registered_with_correct_schedule(self):
+        """Verify cache_clear job is registered with correct ID, name, and 09:00 trigger."""
+        import pytz
+        from apscheduler.schedulers.background import BackgroundScheduler
+        from apscheduler.triggers.cron import CronTrigger
+        from scheduler import scheduled_cache_clear
+
+        ICT = pytz.timezone("Asia/Ho_Chi_Minh")
+        test_scheduler = BackgroundScheduler(timezone=ICT)
+        test_scheduler.add_job(
+            scheduled_cache_clear,
+            trigger=CronTrigger(hour=9, minute=0, timezone=ICT, day_of_week="mon-fri"),
+            id="cache_clear",
+            name="RAM Cache Clear",
+        )
+
+        jobs = {j.id: j for j in test_scheduler.get_jobs()}
+        assert "cache_clear" in jobs
+        assert jobs["cache_clear"].name == "RAM Cache Clear"

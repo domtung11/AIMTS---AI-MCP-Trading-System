@@ -4,7 +4,10 @@ scheduler.py -- Standalone APScheduler process.
 Run this SEPARATELY from server.py:
   python scheduler.py
 
-It fires run_eod_job() every trading day at 15:00 ICT (Asia/Ho_Chi_Minh).
+Jobs:
+  - 09:00 ICT Mon-Fri: clear analyst RAM cache (fresh start each trading day)
+  - 15:00 ICT Mon-Fri: EOD price fetch + RSI/MACD computation
+
 Results are logged to:
   - logs/scheduler.log  (file, persistent, rotating 5MB x 3)
   - stderr              (terminal, real-time)
@@ -85,8 +88,23 @@ import pytz                                                    # noqa: E402
 
 from modules.eod_job import run_eod_job                       # noqa: E402
 from modules.watchlist import get_symbols                      # noqa: E402
+from modules.analyst import _price_cache                      # noqa: E402
 
 ICT = pytz.timezone("Asia/Ho_Chi_Minh")
+
+
+def scheduled_cache_clear():
+    """
+    Clear analyst RAM cache every morning at 09:00 ICT.
+    Ensures each trading day starts with fresh data — no stale
+    price history carried over from the previous session.
+    """
+    symbols_cleared = list(_price_cache.keys())
+    _price_cache.clear()
+    logger.info("=" * 60)
+    logger.info("RAM cache auto-cleared at 09:00 ICT")
+    logger.info(f"Cleared {len(symbols_cleared)} symbol(s): {symbols_cleared}")
+    logger.info("=" * 60)
 
 
 def scheduled_eod():
@@ -133,11 +151,29 @@ if __name__ == "__main__":
     # Log watchlist on startup
     symbols = get_symbols()
     logger.info(f"Watchlist   : {len(symbols)} symbols -- {', '.join(symbols)}")
-    logger.info("EOD job scheduled -- runs Mon-Fri at 15:00 ICT")
+    logger.info("Cache clear scheduled -- runs Mon-Fri at 09:00 ICT")
+    logger.info("EOD job scheduled    -- runs Mon-Fri at 15:00 ICT")
     logger.info("Press Ctrl+C to stop")
 
     # Build scheduler
     scheduler = BlockingScheduler(timezone=ICT)
+
+    # Job 1: Clear RAM cache at 09:00 ICT every trading day
+    scheduler.add_job(
+        scheduled_cache_clear,
+        trigger=CronTrigger(
+            hour=9,
+            minute=0,
+            timezone=ICT,
+            day_of_week="mon-fri",
+        ),
+        id="cache_clear",
+        name="RAM Cache Clear",
+        misfire_grace_time=300,
+        coalesce=True,
+    )
+
+    # Job 2: EOD price fetch at 15:00 ICT every trading day
     scheduler.add_job(
         scheduled_eod,
         trigger=CronTrigger(

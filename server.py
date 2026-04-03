@@ -5,7 +5,7 @@ import json
 from modules.watchlist import add_symbol, remove_symbol, load_watchlist
 from modules.eod_job import run_eod_job
 from modules.holiday import get_upcoming_holidays
-from modules.analyst import get_latest_signals, get_latest_price, compute_signals
+from modules.analyst import get_latest_signals, get_latest_price, compute_signals, _price_cache
 
 # Fix Windows encoding FIRST before anything else
 os.environ["PYTHONIOENCODING"] = "utf-8"
@@ -145,6 +145,7 @@ def query_db(sql: str) -> dict:
     rows = _query_db(sql)
     return {"rows": len(rows), "data": rows}
 
+
 @mcp.tool()
 def add_to_watchlist(symbol: str) -> str:
     """
@@ -179,15 +180,15 @@ def remove_from_watchlist(symbol: str) -> str:
 def trigger_eod_fetch(force: bool = False) -> str:
     """
     Manually trigger the EOD price fetch for all symbols in the watchlist.
- 
+
     Fetches today's OHLCV data for every symbol, upserts into price_history,
     and logs the run to scheduler_run table.
- 
+
     Args:
         force: If True, fetch even on weekends or public holidays.
                Use this for manual backfill if the scheduler missed a day.
                Default is False (respects the trading calendar).
- 
+
     Returns:
         JSON summary with status, fetch_method (pipeline/sequential),
         per-symbol success/fail lists, and duration.
@@ -195,14 +196,15 @@ def trigger_eod_fetch(force: bool = False) -> str:
     result = run_eod_job(triggered_by="manual", force=force)
     return json.dumps(result, ensure_ascii=False, default=str)
 
+
 @mcp.tool()
 def get_scheduler_status(limit: int = 10) -> str:
     """
     Show recent EOD scheduler run history and upcoming market closures.
- 
+
     Args:
         limit: Number of recent runs to return (default 10, max 50)
- 
+
     Returns:
         JSON with:
           - watchlist: current symbols and source
@@ -210,10 +212,10 @@ def get_scheduler_status(limit: int = 10) -> str:
           - upcoming_holidays: public holidays in the next 30 days
     """
     limit = min(max(1, limit), 50)
- 
+
     watchlist = load_watchlist()
     upcoming = get_upcoming_holidays(days_ahead=30)
- 
+
     try:
         from modules.auth import get_db_connection
         with get_db_connection() as conn:
@@ -241,7 +243,7 @@ def get_scheduler_status(limit: int = 10) -> str:
     except Exception as exc:
         recent_runs = []
         logger.warning(f"Could not query scheduler_run: {exc}")
- 
+
     return json.dumps(
         {
             "watchlist": watchlist,
@@ -252,6 +254,7 @@ def get_scheduler_status(limit: int = 10) -> str:
         ensure_ascii=False,
         default=str,
     )
+
 
 @mcp.tool()
 def get_signals(symbol: str, days: int = 30) -> str:
@@ -296,14 +299,12 @@ def analyze_symbol(symbol: str) -> str:
     price = get_latest_price(symbol)
     signals_rows = get_latest_signals(symbol, days=7)
 
-    # Group signals by indicator for easy lookup
     signal_map: dict = {}
     for row in signals_rows:
         ind = row.get("indicator", "")
         if ind not in signal_map:
             signal_map[ind] = row
 
-    # If no signals in DB yet, compute on-the-fly
     if not signal_map:
         logger.info(f"No signals in DB for {symbol} — computing on-the-fly")
         try:
@@ -354,6 +355,34 @@ def analyze_symbol(symbol: str) -> str:
     }
 
     return json.dumps(result, ensure_ascii=False, default=str)
+
+
+@mcp.tool()
+def clear_analyst_cache() -> str:
+    """
+    Manually clear the in-process RAM cache for price history.
+
+    Use this if you suspect stale data is being served from memory,
+    or after a remote deployment where the cache may be inconsistent.
+
+    The cache will be rebuilt automatically on the next analyze_symbol call.
+
+    Returns:
+        JSON with number of symbols cleared and their names.
+    """
+    symbols_cleared = list(_price_cache.keys())
+    _price_cache.clear()
+    logger.info(f"RAM cache manually cleared — {len(symbols_cleared)} symbol(s): {symbols_cleared}")
+    return json.dumps(
+        {
+            "status": "cleared",
+            "symbols_cleared": len(symbols_cleared),
+            "symbols": symbols_cleared,
+            "message": "RAM cache cleared. Will be rebuilt on next analyze_symbol call.",
+        },
+        ensure_ascii=False,
+    )
+
 
 if __name__ == "__main__":
     startup()
