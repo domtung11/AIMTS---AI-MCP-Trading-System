@@ -39,8 +39,6 @@ MACD_SIGNAL = 9
 MIN_ROWS_REQUIRED = MACD_SLOW + MACD_SIGNAL + 5   # = 40
 LOOKBACK_DAYS = 60
 
-PRICE_CACHE_TTL_SECONDS = 3600   # 1 hour in-process TTL for price history
-
 
 # ── In-process TTL cache for price history ───────────────────────────────────
 # Structure: { "SYMBOL": {"df": DataFrame, "cached_at": datetime} }
