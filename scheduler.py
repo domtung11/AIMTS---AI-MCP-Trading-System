@@ -91,8 +91,19 @@ import pytz                                                    # noqa: E402
 from modules.eod_job import run_eod_job                       # noqa: E402
 from modules.watchlist import get_symbols                      # noqa: E402
 from modules.analyst import _price_cache                      # noqa: E402
+from modules.auth import ping_db                              # noqa: E402
 
 ICT = pytz.timezone("Asia/Ho_Chi_Minh")
+
+
+def scheduled_db_keepalive():
+    """
+    Send SELECT 1 to PostgreSQL to prevent idle/zombie TCP connections.
+    Runs every DB_KEEPALIVE_INTERVAL_MINUTES (default 30 min).
+    Non-critical — failure is logged as warning, never raises.
+    """
+    logger.info("DB keepalive job triggered")
+    ping_db()
 
 
 def scheduled_cache_clear():
@@ -166,15 +177,21 @@ if __name__ == "__main__":
     # Migration 002 (scheduler_run table)
     _run_migration_002()
 
-    # Load settings
+    # Load settings + parse HH:MM times
     _settings = get_settings()
+    _eod_hour, _eod_minute = [int(x) for x in _settings.scheduler_eod_time.split(":")]
+    _clear_hour, _clear_minute = [int(x) for x in _settings.scheduler_cache_clear_time.split(":")]
 
     # Log watchlist on startup
     symbols = get_symbols()
     logger.info(f"Watchlist   : {len(symbols)} symbols -- {', '.join(symbols)}")
-    logger.info(f"Cache clear scheduled -- runs Mon-Fri at {_settings.scheduler_cache_clear_hour:02d}:{_settings.scheduler_cache_clear_minute:02d} ICT")
-    logger.info(f"Warm-up job scheduled -- runs Mon-Fri at {_settings.scheduler_eod_hour:02d}:{max(0, _settings.scheduler_eod_minute - 5):02d} ICT")
-    logger.info(f"EOD job scheduled    -- runs Mon-Fri at {_settings.scheduler_eod_hour:02d}:{_settings.scheduler_eod_minute:02d} ICT")
+    logger.info(f"Cache clear scheduled -- runs Mon-Fri at {_settings.scheduler_cache_clear_time} ICT")
+    logger.info(f"Warm-up job scheduled -- runs Mon-Fri at {_eod_hour:02d}:{max(0, _eod_minute - 5):02d} ICT")
+    logger.info(f"EOD job scheduled    -- runs Mon-Fri at {_settings.scheduler_eod_time} ICT")
+    if _settings.db_keepalive_interval_minutes > 0:
+        logger.info(f"DB keepalive scheduled -- every {_settings.db_keepalive_interval_minutes} min")
+    else:
+        logger.info("DB keepalive disabled (DB_KEEPALIVE_INTERVAL_MINUTES=0)")
     logger.info("Press Ctrl+C to stop")
 
     # Build scheduler
@@ -184,8 +201,8 @@ if __name__ == "__main__":
     scheduler.add_job(
         scheduled_cache_clear,
         trigger=CronTrigger(
-            hour=_settings.scheduler_cache_clear_hour,
-            minute=_settings.scheduler_cache_clear_minute,
+            hour=_clear_hour,
+            minute=_clear_minute,
             timezone=ICT,
             day_of_week="mon-fri",
         ),
@@ -195,9 +212,9 @@ if __name__ == "__main__":
         coalesce=True,
     )
 
-    # Job 2: Warm-up — 5 minutes before EOD to pre-heat DB connection
-    warmup_minute = _settings.scheduler_eod_minute - 5
-    warmup_hour = _settings.scheduler_eod_hour
+    # Job 2: Warm-up -- 5 minutes before EOD to pre-heat DB connection
+    warmup_minute = _eod_minute - 5
+    warmup_hour = _eod_hour
     if warmup_minute < 0:
         warmup_minute += 60
         warmup_hour -= 1
@@ -220,8 +237,8 @@ if __name__ == "__main__":
     scheduler.add_job(
         scheduled_eod,
         trigger=CronTrigger(
-            hour=_settings.scheduler_eod_hour,
-            minute=_settings.scheduler_eod_minute,
+            hour=_eod_hour,
+            minute=_eod_minute,
             timezone=ICT,
             day_of_week="mon-fri",
         ),
@@ -230,6 +247,18 @@ if __name__ == "__main__":
         misfire_grace_time=3600,
         coalesce=True,
     )
+
+    # Job 4: DB keepalive -- interval-based, runs all week
+    if _settings.db_keepalive_interval_minutes > 0:
+        scheduler.add_job(
+            scheduled_db_keepalive,
+            trigger="interval",
+            minutes=_settings.db_keepalive_interval_minutes,
+            id="db_keepalive",
+            name="DB Keepalive",
+            misfire_grace_time=60,
+            coalesce=True,
+        )
 
     try:
         scheduler.start()

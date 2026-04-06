@@ -51,7 +51,7 @@ mcp = FastMCP("vnstock-mcp")
 # Key format: f"{symbol}_{days}"
 # TTL: 1 hour — auto-expires, resets on process restart
 
-OHLCV_CACHE_TTL_SECONDS = get_settings().ohlcv_cache_ttl_seconds
+OHLCV_CACHE_TTL_SECONDS = get_settings().ohlcv_cache_ttl_minutes * 60
 _ohlcv_cache: dict[str, dict] = {}
 
 

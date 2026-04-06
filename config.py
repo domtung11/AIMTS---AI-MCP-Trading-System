@@ -4,6 +4,7 @@ from functools import lru_cache
 
 _ENV_FILE = os.path.join(os.path.dirname(__file__), ".env")
 
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=_ENV_FILE,
@@ -28,15 +29,18 @@ class Settings(BaseSettings):
     default_source: str = "VCI"
     log_level: str = "INFO"
 
-    # Cache TTL
-    ohlcv_cache_ttl_seconds: int = 3600
-    price_cache_ttl_seconds: int = 3600
+    # Cache TTL (minutes)
+    ohlcv_cache_ttl_minutes: int = 60
+    price_cache_ttl_minutes: int = 60
 
-    # Scheduler
-    scheduler_eod_hour: int = 15
-    scheduler_eod_minute: int = 0
-    scheduler_cache_clear_hour: int = 9
-    scheduler_cache_clear_minute: int = 0
+    # Scheduler times (HH:MM format, ICT timezone)
+    scheduler_eod_time: str = "15:00"
+    scheduler_cache_clear_time: str = "09:00"
+
+    # DB keepalive interval (minutes) -- 0 = disabled
+    db_keepalive_interval_minutes: int = 30
+
+    # -- Convenience properties -----------------------------------------------
 
     @property
     def postgres_dsn(self) -> str:
@@ -44,6 +48,7 @@ class Settings(BaseSettings):
             f"postgresql://{self.postgres_user}:{self.postgres_password}"
             f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
         )
+
 
 @lru_cache()
 def get_settings() -> Settings:
