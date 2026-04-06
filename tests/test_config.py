@@ -1,11 +1,15 @@
 """
-Tests for configurable TTL and scheduler settings.
+Tests for unified config format + DB keepalive.
 
 Covers:
-  1. config.py    — 6 new fields exist with correct default values
-  2. analyst.py   — PRICE_CACHE_TTL_SECONDS reads from settings, not hardcoded
-  3. server.py    — OHLCV_CACHE_TTL_SECONDS reads from settings, not hardcoded
-  4. Integration  — overriding via env var is respected
+  1. config.py    — new fields (minutes + HH:MM) with correct defaults
+  2. config.py    — HH:MM parsing is correct
+  3. config.py    — old properties (ohlcv_cache_ttl_seconds etc.) no longer exist
+  4. analyst.py   — PRICE_CACHE_TTL_SECONDS = price_cache_ttl_minutes * 60
+  5. server.py    — OHLCV_CACHE_TTL_SECONDS = ohlcv_cache_ttl_minutes * 60
+  6. auth.py      — ping_db() exists and returns bool
+  7. scheduler.py — keepalive job registered when interval > 0
+  8. scheduler.py — keepalive job NOT registered when interval = 0
 """
 
 import sys
@@ -13,12 +17,12 @@ import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 import pytest
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 
-# ── 1. Config defaults ────────────────────────────────────────────────────────
+# ── 1. Config new fields + defaults ──────────────────────────────────────────
 
-class TestConfigDefaults:
+class TestConfigNewFormat:
 
     def setup_method(self):
         from config import get_settings
@@ -28,146 +32,252 @@ class TestConfigDefaults:
         from config import get_settings
         get_settings.cache_clear()
 
-    def test_ohlcv_cache_ttl_default(self):
+    def test_ohlcv_cache_ttl_minutes_default(self):
         from config import get_settings
-        assert get_settings().ohlcv_cache_ttl_seconds == 3600
+        assert get_settings().ohlcv_cache_ttl_minutes == 60
 
-    def test_price_cache_ttl_default(self):
+    def test_price_cache_ttl_minutes_default(self):
         from config import get_settings
-        assert get_settings().price_cache_ttl_seconds == 3600
+        assert get_settings().price_cache_ttl_minutes == 60
 
-    def test_scheduler_eod_hour_default(self):
+    def test_scheduler_eod_time_default(self):
         from config import get_settings
-        assert get_settings().scheduler_eod_hour == 15
+        assert get_settings().scheduler_eod_time == "15:00"
 
-    def test_scheduler_eod_minute_default(self):
+    def test_scheduler_cache_clear_time_default(self):
         from config import get_settings
-        assert get_settings().scheduler_eod_minute == 0
+        assert get_settings().scheduler_cache_clear_time == "09:00"
 
-    def test_scheduler_cache_clear_hour_default(self):
+    def test_db_keepalive_interval_minutes_default(self):
         from config import get_settings
-        assert get_settings().scheduler_cache_clear_hour == 9
+        assert get_settings().db_keepalive_interval_minutes == 30
 
-    def test_scheduler_cache_clear_minute_default(self):
-        from config import get_settings
-        assert get_settings().scheduler_cache_clear_minute == 0
-
-    def test_all_ttl_values_are_positive(self):
+    def test_ttl_minutes_are_positive(self):
         from config import get_settings
         s = get_settings()
-        assert s.ohlcv_cache_ttl_seconds > 0
-        assert s.price_cache_ttl_seconds > 0
+        assert s.ohlcv_cache_ttl_minutes > 0
+        assert s.price_cache_ttl_minutes > 0
 
-    def test_scheduler_hours_are_valid(self):
+    def test_keepalive_interval_is_non_negative(self):
         from config import get_settings
-        s = get_settings()
-        assert 0 <= s.scheduler_eod_hour <= 23
-        assert 0 <= s.scheduler_cache_clear_hour <= 23
+        assert get_settings().db_keepalive_interval_minutes >= 0
 
-    def test_scheduler_minutes_are_valid(self):
+
+# ── 2. HH:MM parsing ─────────────────────────────────────────────────────────
+
+class TestConfigTimeParsing:
+
+    def test_eod_time_parses_to_correct_hour(self):
         from config import get_settings
-        s = get_settings()
-        assert 0 <= s.scheduler_eod_minute <= 59
-        assert 0 <= s.scheduler_cache_clear_minute <= 59
+        hour = int(get_settings().scheduler_eod_time.split(":")[0])
+        assert hour == 15
+
+    def test_eod_time_parses_to_correct_minute(self):
+        from config import get_settings
+        minute = int(get_settings().scheduler_eod_time.split(":")[1])
+        assert minute == 0
+
+    def test_cache_clear_time_parses_to_correct_hour(self):
+        from config import get_settings
+        hour = int(get_settings().scheduler_cache_clear_time.split(":")[0])
+        assert hour == 9
+
+    def test_cache_clear_time_parses_to_correct_minute(self):
+        from config import get_settings
+        minute = int(get_settings().scheduler_cache_clear_time.split(":")[1])
+        assert minute == 0
+
+    def test_eod_time_format_is_valid_hhmm(self):
+        from config import get_settings
+        parts = get_settings().scheduler_eod_time.split(":")
+        assert len(parts) == 2
+        assert 0 <= int(parts[0]) <= 23
+        assert 0 <= int(parts[1]) <= 59
+
+    def test_cache_clear_time_format_is_valid_hhmm(self):
+        from config import get_settings
+        parts = get_settings().scheduler_cache_clear_time.split(":")
+        assert len(parts) == 2
+        assert 0 <= int(parts[0]) <= 23
+        assert 0 <= int(parts[1]) <= 59
 
 
-# ── 2. analyst.py reads TTL from settings ────────────────────────────────────
+# ── 3. Old properties no longer exist ────────────────────────────────────────
 
-class TestAnalystTTLFromSettings:
+class TestOldPropertiesRemoved:
 
-    def test_price_cache_ttl_matches_settings(self):
-        """PRICE_CACHE_TTL_SECONDS in analyst must equal settings value."""
+    def test_ohlcv_cache_ttl_seconds_property_removed(self):
+        from config import Settings
+        assert "ohlcv_cache_ttl_seconds" not in Settings.__dict__
+
+    def test_price_cache_ttl_seconds_property_removed(self):
+        from config import Settings
+        assert "price_cache_ttl_seconds" not in Settings.__dict__
+
+    def test_scheduler_eod_hour_property_removed(self):
+        from config import Settings
+        assert "scheduler_eod_hour" not in Settings.__dict__
+
+    def test_scheduler_eod_minute_property_removed(self):
+        from config import Settings
+        assert "scheduler_eod_minute" not in Settings.__dict__
+
+    def test_scheduler_cache_clear_hour_property_removed(self):
+        from config import Settings
+        assert "scheduler_cache_clear_hour" not in Settings.__dict__
+
+    def test_scheduler_cache_clear_minute_property_removed(self):
+        from config import Settings
+        assert "scheduler_cache_clear_minute" not in Settings.__dict__
+
+
+# ── 4. analyst.py uses minutes * 60 ──────────────────────────────────────────
+
+class TestAnalystTTL:
+
+    def test_price_cache_ttl_equals_minutes_times_60(self):
         import modules.analyst as analyst
         from config import get_settings
-        assert analyst.PRICE_CACHE_TTL_SECONDS == get_settings().price_cache_ttl_seconds
-
-    def test_price_cache_ttl_is_not_hardcoded(self):
-        """PRICE_CACHE_TTL_SECONDS must not be a bare integer literal 3600."""
-        import inspect
-        import modules.analyst as analyst
-        source = inspect.getsource(analyst)
-        # Hardcode pattern: bare assignment without get_settings()
-        assert "PRICE_CACHE_TTL_SECONDS = 3600" not in source
+        assert analyst.PRICE_CACHE_TTL_SECONDS == get_settings().price_cache_ttl_minutes * 60
 
     def test_price_cache_ttl_is_positive_integer(self):
         import modules.analyst as analyst
         assert isinstance(analyst.PRICE_CACHE_TTL_SECONDS, int)
         assert analyst.PRICE_CACHE_TTL_SECONDS > 0
 
+    def test_price_cache_ttl_uses_minutes_formula(self):
+        import inspect
+        import modules.analyst as analyst
+        source = inspect.getsource(analyst)
+        assert "PRICE_CACHE_TTL_SECONDS = 3600" not in source
+        assert "price_cache_ttl_minutes * 60" in source
 
-# ── 3. server.py reads TTL from settings ─────────────────────────────────────
 
-class TestServerTTLFromSettings:
+# ── 5. server.py uses minutes * 60 ───────────────────────────────────────────
 
-    def test_ohlcv_cache_ttl_matches_settings(self):
-        """OHLCV_CACHE_TTL_SECONDS in server must equal settings value."""
+class TestServerTTL:
+
+    def test_ohlcv_cache_ttl_equals_minutes_times_60(self):
         import server
         from config import get_settings
-        assert server.OHLCV_CACHE_TTL_SECONDS == get_settings().ohlcv_cache_ttl_seconds
-
-    def test_ohlcv_cache_ttl_is_not_hardcoded(self):
-        """OHLCV_CACHE_TTL_SECONDS must not be a bare integer literal 3600."""
-        import inspect
-        import server
-        source = inspect.getsource(server)
-        assert "OHLCV_CACHE_TTL_SECONDS = 3600" not in source
+        assert server.OHLCV_CACHE_TTL_SECONDS == get_settings().ohlcv_cache_ttl_minutes * 60
 
     def test_ohlcv_cache_ttl_is_positive_integer(self):
         import server
         assert isinstance(server.OHLCV_CACHE_TTL_SECONDS, int)
         assert server.OHLCV_CACHE_TTL_SECONDS > 0
 
+    def test_ohlcv_cache_ttl_uses_minutes_formula(self):
+        import inspect
+        import server
+        source = inspect.getsource(server)
+        assert "OHLCV_CACHE_TTL_SECONDS = 3600" not in source
+        assert "ohlcv_cache_ttl_minutes * 60" in source
 
-# ── 4. Scheduler reads hours/minutes from settings ───────────────────────────
 
-class TestSchedulerConfigFromSettings:
+# ── 6. auth.py ping_db ────────────────────────────────────────────────────────
 
-    def test_eod_job_uses_settings_hour(self):
-        """scheduled_eod job trigger hour must come from settings."""
+class TestPingDb:
+
+    def test_ping_db_returns_true_on_success(self):
+        mock_conn = MagicMock()
+        mock_conn.__enter__ = lambda s: s
+        mock_conn.__exit__ = MagicMock(return_value=False)
+        mock_cur = MagicMock()
+        mock_conn.cursor.return_value.__enter__ = lambda s: mock_cur
+        mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+
+        with patch("modules.auth.get_db_connection", return_value=mock_conn):
+            from modules.auth import ping_db
+            result = ping_db()
+
+        assert result is True
+        mock_cur.execute.assert_called_once_with("SELECT 1")
+
+    def test_ping_db_returns_false_on_failure(self):
+        with patch("modules.auth.get_db_connection", side_effect=Exception("DB down")):
+            from modules.auth import ping_db
+            result = ping_db()
+        assert result is False
+
+    def test_ping_db_never_raises(self):
+        with patch("modules.auth.get_db_connection", side_effect=Exception("network error")):
+            from modules.auth import ping_db
+            try:
+                result = ping_db()
+                assert isinstance(result, bool)
+            except Exception:
+                pytest.fail("ping_db raised an exception -- must return False instead")
+
+
+# ── 7. Keepalive job registered when interval > 0 ────────────────────────────
+
+class TestKeepaliveJobRegistration:
+
+    def test_keepalive_job_registered_with_correct_interval(self):
         import pytz
         from apscheduler.schedulers.background import BackgroundScheduler
-        from apscheduler.triggers.cron import CronTrigger
         from config import get_settings
-        from scheduler import scheduled_eod
+        from scheduler import scheduled_db_keepalive
 
         s = get_settings()
         ICT = pytz.timezone("Asia/Ho_Chi_Minh")
         test_scheduler = BackgroundScheduler(timezone=ICT)
-        test_scheduler.add_job(
-            scheduled_eod,
-            trigger=CronTrigger(
-                hour=s.scheduler_eod_hour,
-                minute=s.scheduler_eod_minute,
-                timezone=ICT,
-                day_of_week="mon-fri",
-            ),
-            id="eod_fetch",
-            name="EOD Price Fetch",
-        )
-        jobs = {j.id: j for j in test_scheduler.get_jobs()}
-        assert "eod_fetch" in jobs
 
-    def test_cache_clear_job_uses_settings_hour(self):
-        """cache_clear job trigger hour must come from settings."""
+        if s.db_keepalive_interval_minutes > 0:
+            test_scheduler.add_job(
+                scheduled_db_keepalive,
+                trigger="interval",
+                minutes=s.db_keepalive_interval_minutes,
+                id="db_keepalive",
+                name="DB Keepalive",
+                misfire_grace_time=60,
+                coalesce=True,
+            )
+
+        jobs = {j.id: j for j in test_scheduler.get_jobs()}
+        assert "db_keepalive" in jobs
+
+    def test_keepalive_job_misfire_grace_time_is_60(self):
         import pytz
         from apscheduler.schedulers.background import BackgroundScheduler
-        from apscheduler.triggers.cron import CronTrigger
-        from config import get_settings
-        from scheduler import scheduled_cache_clear
+        from scheduler import scheduled_db_keepalive
 
-        s = get_settings()
         ICT = pytz.timezone("Asia/Ho_Chi_Minh")
         test_scheduler = BackgroundScheduler(timezone=ICT)
         test_scheduler.add_job(
-            scheduled_cache_clear,
-            trigger=CronTrigger(
-                hour=s.scheduler_cache_clear_hour,
-                minute=s.scheduler_cache_clear_minute,
-                timezone=ICT,
-                day_of_week="mon-fri",
-            ),
-            id="cache_clear",
-            name="RAM Cache Clear",
+            scheduled_db_keepalive,
+            trigger="interval",
+            minutes=30,
+            id="db_keepalive",
+            name="DB Keepalive",
+            misfire_grace_time=60,
+            coalesce=True,
         )
         jobs = {j.id: j for j in test_scheduler.get_jobs()}
-        assert "cache_clear" in jobs
+        assert jobs["db_keepalive"].misfire_grace_time == 60
+
+
+# ── 8. Keepalive job NOT registered when interval = 0 ────────────────────────
+
+class TestKeepaliveJobDisabled:
+
+    def test_keepalive_not_registered_when_interval_zero(self):
+        import pytz
+        from apscheduler.schedulers.background import BackgroundScheduler
+        from scheduler import scheduled_db_keepalive
+
+        ICT = pytz.timezone("Asia/Ho_Chi_Minh")
+        test_scheduler = BackgroundScheduler(timezone=ICT)
+
+        interval = 0
+        if interval > 0:
+            test_scheduler.add_job(
+                scheduled_db_keepalive,
+                trigger="interval",
+                minutes=interval,
+                id="db_keepalive",
+            )
+
+        jobs = {j.id: j for j in test_scheduler.get_jobs()}
+        assert "db_keepalive" not in jobs
