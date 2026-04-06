@@ -24,6 +24,9 @@ import pandas as pd
 
 from modules.auth import get_db_connection
 
+from config import get_settings
+PRICE_CACHE_TTL_SECONDS = get_settings().price_cache_ttl_seconds
+
 logger = logging.getLogger(__name__)
 
 # ── Constants ────────────────────────────────────────────────────────────────

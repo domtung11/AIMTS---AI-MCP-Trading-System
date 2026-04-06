@@ -62,6 +62,7 @@ logger = logging.getLogger("scheduler")
 
 # -- Imports -------------------------------------------------------------------
 from modules.auth import startup, get_db_connection  # noqa: E402
+from config import get_settings  # noqa: E402
 
 
 def _run_migration_002() -> None:
@@ -148,22 +149,25 @@ if __name__ == "__main__":
     # Migration 002 (scheduler_run table)
     _run_migration_002()
 
+    # Load settings
+    _settings = get_settings()
+
     # Log watchlist on startup
     symbols = get_symbols()
     logger.info(f"Watchlist   : {len(symbols)} symbols -- {', '.join(symbols)}")
-    logger.info("Cache clear scheduled -- runs Mon-Fri at 09:00 ICT")
-    logger.info("EOD job scheduled    -- runs Mon-Fri at 15:00 ICT")
+    logger.info(f"Cache clear scheduled -- runs Mon-Fri at {_settings.scheduler_cache_clear_hour:02d}:{_settings.scheduler_cache_clear_minute:02d} ICT")
+    logger.info(f"EOD job scheduled    -- runs Mon-Fri at {_settings.scheduler_eod_hour:02d}:{_settings.scheduler_eod_minute:02d} ICT")
     logger.info("Press Ctrl+C to stop")
 
     # Build scheduler
     scheduler = BlockingScheduler(timezone=ICT)
 
-    # Job 1: Clear RAM cache at 09:00 ICT every trading day
+    # Job 1: Clear RAM cache every trading day
     scheduler.add_job(
         scheduled_cache_clear,
         trigger=CronTrigger(
-            hour=9,
-            minute=0,
+            hour=_settings.scheduler_cache_clear_hour,
+            minute=_settings.scheduler_cache_clear_minute,
             timezone=ICT,
             day_of_week="mon-fri",
         ),
@@ -173,12 +177,12 @@ if __name__ == "__main__":
         coalesce=True,
     )
 
-    # Job 2: EOD price fetch at 15:00 ICT every trading day
+    # Job 2: EOD price fetch every trading day
     scheduler.add_job(
         scheduled_eod,
         trigger=CronTrigger(
-            hour=15,
-            minute=0,
+            hour=_settings.scheduler_eod_hour,
+            minute=_settings.scheduler_eod_minute,
             timezone=ICT,
             day_of_week="mon-fri",
         ),

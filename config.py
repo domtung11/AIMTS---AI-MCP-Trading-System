@@ -28,6 +28,16 @@ class Settings(BaseSettings):
     default_source: str = "VCI"
     log_level: str = "INFO"
 
+    # Cache TTL
+    ohlcv_cache_ttl_seconds: int = 3600
+    price_cache_ttl_seconds: int = 3600
+
+    # Scheduler
+    scheduler_eod_hour: int = 15
+    scheduler_eod_minute: int = 0
+    scheduler_cache_clear_hour: int = 9
+    scheduler_cache_clear_minute: int = 0
+
     @property
     def postgres_dsn(self) -> str:
         return (
