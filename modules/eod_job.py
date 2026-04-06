@@ -236,19 +236,45 @@ def _fetch_one(
     symbol: str,
     date_str: str,
     source: str,
-) -> tuple[bool, str | None]:
-    """Fetch and upsert a single symbol. Returns (success, error_message)."""
-    try:
-        df = fetch_price_history(symbol, date_str, date_str, source)
-        rows = upsert_price_history(df, symbol, source)
-        _log_fetch(symbol, "success", rows, None, source)
-        logger.info(f"EOD OK: {symbol} — {rows} row(s) upserted")
-        return True, None
-    except Exception as exc:
-        error_msg = str(exc)
-        _log_fetch(symbol, "error", 0, error_msg, source)
-        logger.error(f"EOD FAILED: {symbol} — {error_msg}")
-        return False, error_msg
+    max_retries: int = 3,
+    backoff_seconds: list | None = None,
+) -> tuple:
+    """
+    Fetch and upsert a single symbol with retry logic.
+
+    Retries up to max_retries times on failure, with exponential backoff.
+    Default backoff: 5s -> 10s -> 20s.
+
+    Returns (success, error_message).
+    """
+    if backoff_seconds is None:
+        backoff_seconds = [5, 10, 20]
+
+    last_error = None
+
+    for attempt in range(1, max_retries + 1):
+        try:
+            df = fetch_price_history(symbol, date_str, date_str, source)
+            rows = upsert_price_history(df, symbol, source)
+            _log_fetch(symbol, "success", rows, None, source)
+            logger.info(f"EOD OK: {symbol} -- {rows} row(s) upserted (attempt {attempt})")
+            return True, None
+        except Exception as exc:
+            last_error = str(exc)
+            if attempt < max_retries:
+                wait = backoff_seconds[attempt - 1]
+                logger.warning(
+                    f"EOD attempt {attempt}/{max_retries} FAILED: {symbol} -- {last_error} "
+                    f"-- retrying in {wait}s"
+                )
+                time.sleep(wait)
+            else:
+                logger.error(
+                    f"EOD FAILED after {max_retries} attempts: {symbol} -- {last_error}"
+                )
+
+    _log_fetch(symbol, "error", 0, last_error, source)
+    return False, last_error
 
 
 # ── Internal helpers ─────────────────────────────────────────────────────────

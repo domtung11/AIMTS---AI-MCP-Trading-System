@@ -6,6 +6,7 @@ Run this SEPARATELY from server.py:
 
 Jobs:
   - 09:00 ICT Mon-Fri: clear analyst RAM cache (fresh start each trading day)
+  - 14:55 ICT Mon-Fri: warm-up job (pre-heat DB connection before EOD)
   - 15:00 ICT Mon-Fri: EOD price fetch + RSI/MACD computation
 
 Results are logged to:
@@ -108,6 +109,22 @@ def scheduled_cache_clear():
     logger.info("=" * 60)
 
 
+def scheduled_warmup():
+    """
+    Warm-up job: runs 5 minutes before EOD to wake up DB connection
+    and vnstock auth — prevents cold-start timeout on the EOD fetch.
+    """
+    logger.info("=" * 60)
+    logger.info("Warm-up job triggered -- pre-heating DB connection")
+    try:
+        from modules.storage import get_cache_status
+        result = get_cache_status("VCB")
+        logger.info(f"Warm-up OK -- DB responded, VCB cache status: has_data={result.get('has_data')}")
+    except Exception as exc:
+        logger.warning(f"Warm-up failed (non-critical): {exc}")
+    logger.info("=" * 60)
+
+
 def scheduled_eod():
     """Wrapper called by APScheduler -- triggered_by='scheduler'."""
     symbols = get_symbols()
@@ -156,6 +173,7 @@ if __name__ == "__main__":
     symbols = get_symbols()
     logger.info(f"Watchlist   : {len(symbols)} symbols -- {', '.join(symbols)}")
     logger.info(f"Cache clear scheduled -- runs Mon-Fri at {_settings.scheduler_cache_clear_hour:02d}:{_settings.scheduler_cache_clear_minute:02d} ICT")
+    logger.info(f"Warm-up job scheduled -- runs Mon-Fri at {_settings.scheduler_eod_hour:02d}:{max(0, _settings.scheduler_eod_minute - 5):02d} ICT")
     logger.info(f"EOD job scheduled    -- runs Mon-Fri at {_settings.scheduler_eod_hour:02d}:{_settings.scheduler_eod_minute:02d} ICT")
     logger.info("Press Ctrl+C to stop")
 
@@ -177,7 +195,28 @@ if __name__ == "__main__":
         coalesce=True,
     )
 
-    # Job 2: EOD price fetch every trading day
+    # Job 2: Warm-up — 5 minutes before EOD to pre-heat DB connection
+    warmup_minute = _settings.scheduler_eod_minute - 5
+    warmup_hour = _settings.scheduler_eod_hour
+    if warmup_minute < 0:
+        warmup_minute += 60
+        warmup_hour -= 1
+
+    scheduler.add_job(
+        scheduled_warmup,
+        trigger=CronTrigger(
+            hour=warmup_hour,
+            minute=warmup_minute,
+            timezone=ICT,
+            day_of_week="mon-fri",
+        ),
+        id="warmup",
+        name="Pre-EOD Warm-up",
+        misfire_grace_time=120,
+        coalesce=True,
+    )
+
+    # Job 3: EOD price fetch every trading day
     scheduler.add_job(
         scheduled_eod,
         trigger=CronTrigger(
