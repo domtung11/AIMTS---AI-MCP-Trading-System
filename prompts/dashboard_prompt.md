@@ -1,0 +1,509 @@
+# AIMTS Dashboard — System Prompt for Claude Desktop
+
+## Admin Instructions
+
+1. Open **Claude Desktop** (confirm the vnstock MCP tools are available — look for the tools icon)
+2. Start a **new conversation**
+3. Copy everything between `=== PROMPT START ===` and `=== PROMPT END ===` below
+4. Paste it as your message and press Enter
+5. Wait ~2 minutes — Claude will make ~27 sequential tool calls
+6. When done, Claude outputs a `html` code block — copy its contents and save as `dashboard_YYYYMMDD.html`
+7. Double-click the saved file to open in your browser
+
+**Tip:** Create a Claude Desktop Project and paste this as the Project Instructions for one-click access.
+
+---
+
+=== PROMPT START ===
+
+Generate the AIMTS daily stock market dashboard as a self-contained HTML file. Follow every step in exact order. Do not skip any step.
+
+---
+
+## STEP 1 — Get watchlist and scheduler status
+
+Call `get_scheduler_status` with `limit=10`.
+
+Parse the JSON response. Extract:
+- **symbols_list** — `[item["symbol"] for item in response["watchlist"]]`
+- **last_run** — first entry of `response["recent_runs"]` (if list is non-empty), else `null`
+  - `last_run_time`: `recent_runs[0]["run_at_ict"]` formatted as `DD/MM/YYYY HH:MM ICT`
+  - `symbols_success`: `recent_runs[0]["symbols_success"]`
+  - `symbols_failed`: `recent_runs[0]["symbols_failed"]`
+  - `last_run_status`: `recent_runs[0]["status"]`
+
+If `recent_runs` is empty, set all last_run fields to `"N/A"` and `last_run_status` to `"N/A"`.
+
+---
+
+## STEP 2 — Analyze every watchlist symbol
+
+For **every** symbol in `symbols_list`, call `analyze_symbol(symbol=<symbol>)`.
+
+For each successful call, record:
+```
+symbol:     response["symbol"]
+date:       response["price"]["date"]       // "YYYY-MM-DD"
+close:      response["price"]["close"]      // float
+rsi_value:  response["rsi"]["value"]        // float
+rsi_label:  response["rsi"]["label"]        // "OVERBOUGHT" | "OVERSOLD" | "NEUTRAL"
+macd_value: response["macd"]["value"]       // float
+macd_label: response["macd"]["label"]       // "BULLISH_CROSS" | "BEARISH_CROSS" | "NEUTRAL"
+error:      false
+```
+
+If a call fails for any symbol, record `{ symbol: <symbol>, error: true }` and continue.
+
+---
+
+## STEP 3 — Score and rank symbols
+
+For every non-errored symbol from Step 2, compute:
+```
+score = abs(rsi_value - 50) * 2
+if macd_label in ("BULLISH_CROSS", "BEARISH_CROSS"):
+    score = score + 20
+```
+
+Sort all symbols by `score` descending.
+Take the top `min(10, len(symbols_list))` — this is the **ranked_list**.
+
+---
+
+## STEP 4 — Fetch OHLCV for ranked symbols
+
+For each symbol in **ranked_list** (in rank order), call `get_ohlcv(symbol=<symbol>, days=30)`.
+
+From each response, extract:
+```
+symbol:        response["symbol"]
+latest_close:  response["data"][-1]["close"]          // last row = most recent
+dates:         [row["date"] for row in response["data"]]    // ascending, "YYYY-MM-DD"
+closes:        [row["close"] for row in response["data"]]
+volumes:       [row["volume"] for row in response["data"]]
+```
+
+---
+
+## STEP 5 — Write the Vietnamese market commentary
+
+Based on all signals data from Step 2, write **3–5 sentences in Vietnamese**.
+
+Requirements:
+- Name specific symbols with their RSI values and signals
+- Mention any MACD crosses (bullish or bearish) by symbol name
+- End with a one-sentence overall market tone assessment
+- Store this text as `AI_SUMMARY`
+
+---
+
+## STEP 6 — Generate the complete HTML file
+
+Using all data collected above, produce the full HTML below with every `/* fill in */` placeholder replaced with real data.
+
+**Output rules:**
+- Output the result inside a single ```html ... ``` code block
+- No explanation text before or after the code block
+- All data must be embedded as JavaScript variables (no runtime fetches)
+- Chart.js CDN only: `https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js`
+- File must work by double-clicking in Windows Explorer (no local server)
+
+---
+
+### DATA VARIABLES
+
+Embed data using these exact variable names and structures:
+
+```javascript
+// ── SYMBOLS_DATA ────────────────────────────────────────────────────
+// All watchlist symbols, sorted by score descending.
+// Errored symbols go at the end with score: null, error: true.
+const SYMBOLS_DATA = [
+  {
+    symbol:     "VCB",
+    date:       "2026-04-07",      // response["price"]["date"]
+    close:      123.45,            // response["price"]["close"]
+    rsi_value:  65.25,             // response["rsi"]["value"]
+    rsi_label:  "NEUTRAL",         // response["rsi"]["label"]
+    macd_value: 0.1234,            // response["macd"]["value"]
+    macd_label: "BULLISH_CROSS",   // response["macd"]["label"]
+    score:      30.5,
+    error:      false
+  },
+  // ... one entry per watchlist symbol
+];
+
+// ── OHLCV_DATA ───────────────────────────────────────────────────────
+// Top min(10, total) symbols by score, in rank order (rank 1 = best score).
+const OHLCV_DATA = [
+  {
+    symbol:       "FPT",
+    rank:         1,
+    score:        85.0,
+    latest_close: 145.00,          // response["data"][-1]["close"]
+    dates:        ["2026-03-10", "2026-03-11" /*, ...30 entries*/],
+    closes:       [140.00, 141.50 /*, ...*/],
+    volumes:      [1500000, 1200000 /*, ...*/]
+  },
+  // ... up to min(10, total) entries
+];
+
+// ── SCHEDULER_STATUS ─────────────────────────────────────────────────
+const SCHEDULER_STATUS = {
+  last_run_time:    "07/04/2026 15:02 ICT",  // DD/MM/YYYY HH:MM ICT
+  symbols_success:  16,
+  symbols_failed:   0,
+  status:           "success"   // "success" | "partial" | "failed" | "N/A"
+};
+
+// ── AI_SUMMARY ───────────────────────────────────────────────────────
+const AI_SUMMARY = `...Vietnamese market commentary from Step 5...`;
+
+// ── DASHBOARD_DATE ───────────────────────────────────────────────────
+const DASHBOARD_DATE = "07/04/2026";   // DD/MM/YYYY
+```
+
+---
+
+### FULL HTML TEMPLATE
+
+```html
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AIMTS Dashboard</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: #f8fafc; color: #1e293b; font-size: 14px; }
+
+    .container { max-width: 1200px; margin: 0 auto; padding: 24px 16px; }
+
+    /* Header */
+    .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 28px; flex-wrap: wrap; gap: 12px; }
+    .header-title { font-size: 22px; font-weight: 700; color: #0f172a; }
+    .header-title span { color: #2563eb; }
+    .header-meta { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .badge { display: inline-flex; align-items: center; gap: 5px; padding: 4px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+    .badge-success { background: #dcfce7; color: #166534; }
+    .badge-partial  { background: #fef9c3; color: #854d0e; }
+    .badge-failed   { background: #fee2e2; color: #991b1b; }
+    .badge-na       { background: #f1f5f9; color: #64748b; }
+    .header-detail  { font-size: 12px; color: #64748b; }
+
+    /* Section */
+    .section { background: white; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.07); margin-bottom: 20px; overflow: hidden; }
+    .section-header { padding: 14px 20px; border-bottom: 1px solid #f1f5f9; display: flex; align-items: center; gap: 8px; }
+    .section-title { font-size: 15px; font-weight: 600; color: #0f172a; }
+    .section-body { padding: 20px; }
+
+    /* Table */
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th { background: #f8fafc; color: #64748b; font-weight: 600; padding: 10px 12px; text-align: left; border-bottom: 1px solid #e2e8f0; white-space: nowrap; }
+    td { padding: 9px 12px; border-bottom: 1px solid #f1f5f9; white-space: nowrap; }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: #f8fafc; }
+    .sym { font-weight: 600; color: #1e40af; }
+    .num { font-variant-numeric: tabular-nums; }
+
+    /* Signal chips */
+    .sig { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+    .sig-overbought    { background: #fee2e2; color: #991b1b; }
+    .sig-oversold      { background: #dcfce7; color: #166534; }
+    .sig-neutral       { background: #f1f5f9; color: #64748b; }
+    .sig-bullish-cross { background: #bbf7d0; color: #166534; }
+    .sig-bearish-cross { background: #fecaca; color: #991b1b; }
+    .sig-error         { background: #f1f5f9; color: #94a3b8; font-style: italic; }
+
+    /* Chart toggle */
+    .chart-toggle { display: flex; gap: 8px; margin-bottom: 16px; }
+    .toggle-btn { padding: 6px 18px; border: 1px solid #e2e8f0; border-radius: 6px; background: white; color: #64748b; font-size: 13px; font-weight: 500; cursor: pointer; transition: all .15s; }
+    .toggle-btn:hover { border-color: #2563eb; color: #2563eb; }
+    .toggle-btn.active { background: #2563eb; border-color: #2563eb; color: white; }
+
+    /* Charts grid */
+    .charts-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 16px; }
+    .chart-card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; }
+    .chart-card.hidden { display: none; }
+    .chart-title { font-size: 13px; font-weight: 600; color: #0f172a; margin-bottom: 10px; }
+    .chart-wrap { position: relative; height: 200px; }
+
+    /* AI summary */
+    .ai-card { background: #f0f9ff; border: 1px solid #bae6fd; border-radius: 8px; padding: 16px 20px; line-height: 1.75; color: #0c4a6e; font-size: 14px; }
+
+    /* Footer */
+    .footer { text-align: center; font-size: 11px; color: #94a3b8; margin-top: 16px; }
+
+    /* Export buttons */
+    .export-btn { padding: 6px 16px; border: 1px solid #e2e8f0; border-radius: 6px; background: white; color: #64748b; font-size: 13px; font-weight: 500; cursor: pointer; transition: all .15s; }
+    .export-btn:hover { border-color: #2563eb; color: #2563eb; }
+    .export-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  </style>
+</head>
+<body>
+<div class="container">
+
+  <!-- HEADER -->
+  <div class="header">
+    <div class="header-title">AIMTS <span>Dashboard</span></div>
+    <div class="header-meta">
+      <span id="dash-date" style="font-size:13px;color:#64748b;font-weight:500;"></span>
+      <span class="badge" id="sched-badge"></span>
+      <span class="header-detail" id="sched-detail"></span>
+      <button class="export-btn" id="png-btn" onclick="exportPNG()">⬇ Xuất PNG</button>
+    </div>
+  </div>
+
+  <!-- SIGNALS TABLE -->
+  <div class="section">
+    <div class="section-header">
+      <span>📊</span>
+      <span class="section-title">Tín hiệu kỹ thuật</span>
+    </div>
+    <div class="section-body">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Mã CK</th>
+              <th>Ngày</th>
+              <th>Giá đóng cửa</th>
+              <th>RSI (14)</th>
+              <th>Tín hiệu RSI</th>
+              <th>MACD</th>
+              <th>Tín hiệu MACD</th>
+            </tr>
+          </thead>
+          <tbody id="signals-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- OHLCV CHARTS -->
+  <div class="section">
+    <div class="section-header">
+      <span>📈</span>
+      <span class="section-title">Biểu đồ giá (30 ngày gần nhất)</span>
+    </div>
+    <div class="section-body">
+      <div class="chart-toggle">
+        <button class="toggle-btn active" data-n="3"  onclick="showTopN(3)">Top 3</button>
+        <button class="toggle-btn"        data-n="5"  onclick="showTopN(5)">Top 5</button>
+        <button class="toggle-btn"        data-n="10" onclick="showTopN(10)">Top 10</button>
+      </div>
+      <div class="charts-grid" id="charts-grid"></div>
+    </div>
+  </div>
+
+  <!-- AI SUMMARY -->
+  <div class="section">
+    <div class="section-header">
+      <span>🧠</span>
+      <span class="section-title">Nhận định thị trường</span>
+    </div>
+    <div class="section-body">
+      <div class="ai-card" id="ai-summary"></div>
+    </div>
+  </div>
+
+  <div class="footer">AIMTS · Tạo lúc <span id="gen-time"></span></div>
+</div>
+
+<script>
+// ═══════════════════════════════════════════════════════════════
+//  DATA  (replaced by Claude at generation time)
+// ═══════════════════════════════════════════════════════════════
+const SYMBOLS_DATA = [ /* fill in */ ];
+const OHLCV_DATA   = [ /* fill in */ ];
+const SCHEDULER_STATUS = { /* fill in */ };
+const AI_SUMMARY   = ``;
+const DASHBOARD_DATE = "";
+
+// ═══════════════════════════════════════════════════════════════
+//  LOOKUP TABLES
+// ═══════════════════════════════════════════════════════════════
+const SIG_CSS = {
+  OVERBOUGHT:    "sig-overbought",
+  OVERSOLD:      "sig-oversold",
+  NEUTRAL:       "sig-neutral",
+  BULLISH_CROSS: "sig-bullish-cross",
+  BEARISH_CROSS: "sig-bearish-cross"
+};
+const SIG_VI = {
+  OVERBOUGHT:    "Quá mua",
+  OVERSOLD:      "Quá bán",
+  NEUTRAL:       "Trung tính",
+  BULLISH_CROSS: "Cắt lên",
+  BEARISH_CROSS: "Cắt xuống"
+};
+
+// ═══════════════════════════════════════════════════════════════
+//  RENDER FUNCTIONS
+// ═══════════════════════════════════════════════════════════════
+function renderHeader() {
+  document.getElementById("dash-date").textContent = DASHBOARD_DATE;
+  const s = SCHEDULER_STATUS;
+  const badge  = document.getElementById("sched-badge");
+  const detail = document.getElementById("sched-detail");
+  const map = { success: ["badge-success", "● Scheduler OK"], partial: ["badge-partial", "◑ Một phần"], failed: ["badge-failed", "✕ Lỗi"], "N/A": ["badge-na", "Chưa có dữ liệu"] };
+  const [cls, txt] = map[s.status] || map["N/A"];
+  badge.className = "badge " + cls;
+  badge.textContent = txt;
+  if (s.status !== "N/A") {
+    detail.textContent = s.last_run_time + " · ✓" + s.symbols_success + " ✗" + s.symbols_failed;
+  }
+}
+
+function renderTable() {
+  const tbody = document.getElementById("signals-tbody");
+  SYMBOLS_DATA.forEach((row, i) => {
+    const tr = document.createElement("tr");
+    if (row.error) {
+      tr.innerHTML = `<td>${i+1}</td><td class="sym">${row.symbol}</td><td colspan="6"><span class="sig sig-error">Không có dữ liệu</span></td>`;
+    } else {
+      const rCss = SIG_CSS[row.rsi_label]  || "sig-neutral";
+      const mCss = SIG_CSS[row.macd_label] || "sig-neutral";
+      const rLbl = SIG_VI[row.rsi_label]   || row.rsi_label;
+      const mLbl = SIG_VI[row.macd_label]  || row.macd_label;
+      tr.innerHTML = `
+        <td>${i+1}</td>
+        <td class="sym">${row.symbol}</td>
+        <td>${row.date}</td>
+        <td class="num">${row.close.toLocaleString("vi-VN")}</td>
+        <td class="num">${row.rsi_value.toFixed(2)}</td>
+        <td><span class="sig ${rCss}">${rLbl}</span></td>
+        <td class="num">${row.macd_value.toFixed(4)}</td>
+        <td><span class="sig ${mCss}">${mLbl}</span></td>`;
+    }
+    tbody.appendChild(tr);
+  });
+}
+
+function renderCharts() {
+  const grid = document.getElementById("charts-grid");
+  OHLCV_DATA.forEach((item, idx) => {
+    const card = document.createElement("div");
+    card.className = "chart-card" + (idx >= 3 ? " hidden" : "");
+    card.dataset.rank = idx + 1;
+    card.innerHTML = `
+      <div class="chart-title">${item.symbol} &nbsp;·&nbsp; ${item.latest_close.toLocaleString("vi-VN")} &nbsp;·&nbsp; <span style="color:#64748b;font-weight:400">Rank #${item.rank}</span></div>
+      <div class="chart-wrap"><canvas id="c-${item.symbol}"></canvas></div>`;
+    grid.appendChild(card);
+
+    new Chart(document.getElementById("c-" + item.symbol).getContext("2d"), {
+      data: {
+        labels: item.dates,
+        datasets: [
+          {
+            type: "line",
+            label: "Giá đóng cửa",
+            data: item.closes,
+            borderColor: "#2563eb",
+            backgroundColor: "rgba(37,99,235,0.07)",
+            fill: true,
+            yAxisID: "y",
+            tension: 0.25,
+            pointRadius: 2,
+            pointHoverRadius: 5
+          },
+          {
+            type: "bar",
+            label: "Khối lượng",
+            data: item.volumes,
+            backgroundColor: "rgba(148,163,184,0.35)",
+            yAxisID: "y1"
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: "index", intersect: false },
+        plugins: { legend: { display: false } },
+        scales: {
+          x: { ticks: { maxTicksLimit: 8, font: { size: 10 } }, grid: { display: false } },
+          y: {
+            type: "linear", position: "left",
+            ticks: { font: { size: 10 } },
+            title: { display: true, text: "Giá (nghìn đ)", font: { size: 10 } }
+          },
+          y1: {
+            type: "linear", position: "right",
+            grid: { drawOnChartArea: false },
+            ticks: {
+              font: { size: 9 },
+              callback: v => v >= 1e6 ? (v/1e6).toFixed(1)+"M" : v >= 1e3 ? (v/1e3).toFixed(0)+"K" : v
+            },
+            title: { display: true, text: "KL", font: { size: 10 } }
+          }
+        }
+      }
+    });
+  });
+}
+
+function showTopN(n) {
+  const total = OHLCV_DATA.length;
+  document.querySelectorAll(".chart-card").forEach(card => {
+    card.classList.toggle("hidden", parseInt(card.dataset.rank) > n);
+  });
+  document.querySelectorAll(".toggle-btn").forEach(btn => {
+    btn.classList.toggle("active", parseInt(btn.dataset.n) === n);
+    // Disable buttons that exceed available data
+    const btnN = parseInt(btn.dataset.n);
+    btn.disabled = btnN > total;
+    btn.style.opacity = btnN > total ? "0.4" : "1";
+  });
+}
+
+function exportPNG() {
+  const btn = document.getElementById("png-btn");
+  btn.disabled = true;
+  btn.textContent = "Đang xuất...";
+  // Expand all charts first, then wait for Chart.js to repaint
+  showTopN(10);
+  setTimeout(() => {
+    html2canvas(document.querySelector(".container"), {
+      scale: 2,           // 2× resolution — crisp on retina / mobile
+      useCORS: true,
+      backgroundColor: "#f8fafc"
+    }).then(canvas => {
+      const link = document.createElement("a");
+      const dateStr = DASHBOARD_DATE.replace(/\//g, "");   // "07042026"
+      link.download = "dashboard_" + dateStr + ".png";
+      link.href = canvas.toDataURL("image/png");
+      link.click();
+      btn.disabled = false;
+      btn.textContent = "⬇ Xuất PNG";
+    }).catch(() => {
+      btn.disabled = false;
+      btn.textContent = "⬇ Xuất PNG";
+    });
+  }, 500);   // 500 ms — enough for Chart.js to finish re-rendering
+}
+
+window.onload = function () {
+  renderHeader();
+  renderTable();
+  renderCharts();
+  document.getElementById("ai-summary").textContent = AI_SUMMARY;
+  document.getElementById("gen-time").textContent = new Date().toLocaleString("vi-VN");
+  // Disable buttons that exceed available data on load
+  const total = OHLCV_DATA.length;
+  document.querySelectorAll(".toggle-btn").forEach(btn => {
+    const n = parseInt(btn.dataset.n);
+    if (n > total) { btn.disabled = true; btn.style.opacity = "0.4"; }
+  });
+};
+</script>
+</body>
+</html>
+```
+
+=== PROMPT END ===
