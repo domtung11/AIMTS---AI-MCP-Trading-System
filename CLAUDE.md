@@ -1,0 +1,574 @@
+# AIMTS — AI MCP Trading System
+**Developer:** Tùng (Đỗ Mạnh Tùng) | **CEO / Project Owner:** Vũ Quang Thụy (ATG)
+**Current Sprint:** Sprint 4 — Part 1 (News + Telegram — in progress)
+**Last updated:** 2026-04-07
+
+---
+
+## 1. PROJECT OVERVIEW
+
+AIMTS is a Vietnamese stock market AI assistant built on top of the Model Context Protocol (MCP). Claude Desktop acts as the "brain" — it calls MCP tools to fetch data, compute signals, and synthesize analysis. The system runs locally on a Windows 11 machine with a PostgreSQL database.
+
+**Approved architecture:** Human-in-the-loop hybrid (Direction 1). The scheduler runs automatically at 15:00 ICT, but Claude Desktop does NOT auto-push reports. The user reviews Claude's synthesis and manually approves before sending to Telegram.
+
+**End-state vision (Sprint 4 completion):**
+```
+scheduler.py fetches EOD at 15:00
+  → compute RSI/MACD signals
+  → crawl news (vnstock_news, requires Python 3.11)
+  → user opens Claude Desktop after 15:00
+  → Claude synthesizes analysis from DB
+  → user approves → send_telegram tool pushes report to Telegram group
+```
+
+---
+
+## 2. TECHNICAL ENVIRONMENT
+
+**All commands must be Windows PowerShell native. Never assume bash/macOS/Linux.**
+
+| Component | Detail |
+|---|---|
+| OS | Windows 11 |
+| Python (venv) | 3.10.6 via `C:\Users\Tung Manh Do\.venv` (created by vnstock_installer) |
+| Python (system) | 3.10 + 3.13 installed — use ONLY the venv |
+| PostgreSQL | v18, running locally, DB name: `vnstock_mcp`, user: `vnstock` |
+| Claude Desktop | Latest version, MCP via STDIO transport |
+| Project path | `C:\Users\Tung Manh Do\Desktop\ATG\Trading Task\Sprint 1\vnstock-mcp` |
+| MCP config | `%APPDATA%\Claude\claude_desktop_config.json` |
+| MCP logs | `%APPDATA%\Claude\logs\mcp-server-vnstock.log` |
+
+**claude_desktop_config.json:**
+```json
+{
+  "mcpServers": {
+    "vnstock": {
+      "command": "C:\\Users\\Tung Manh Do\\.venv\\Scripts\\python.exe",
+      "args": ["C:\\Users\\Tung Manh Do\\Desktop\\ATG\\Trading Task\\Sprint 1\\vnstock-mcp\\server.py"]
+    }
+  }
+}
+```
+
+**Standard PowerShell command pattern:**
+```powershell
+& "C:\Users\Tung Manh Do\.venv\Scripts\python.exe" -m pytest tests/ -v
+& "C:\Users\Tung Manh Do\.venv\Scripts\python.exe" -m pip install <package>
+& "C:\Users\Tung Manh Do\.venv\Scripts\python.exe" server.py
+```
+
+---
+
+## 3. CRITICAL TECHNICAL CONSTRAINTS
+
+These have all been learned through real bugs. Violating any of these will cause runtime errors.
+
+### 3.1 — stdout is sacred
+MCP uses STDIO transport. Any `print()` to stdout destroys the JSON stream and crashes Claude Desktop with a JSON parse error. **All output must go through `logging` (stderr only).** Before calling any third-party library that prints to stdout (e.g., `vnstock.register_user()`), temporarily redirect `sys.stdout = sys.stderr` with a `finally` block to restore.
+
+### 3.2 — English-only log messages
+Windows CP1252 encoding crashes on Vietnamese characters in log output. **All `logger.info()`, `logger.error()`, etc. must be in English.** No Vietnamese in any log message anywhere in the codebase.
+
+### 3.3 — Always use full venv path
+Never use bare `python` or `pip` — these may hit system Python instead of the venv.
+```powershell
+# CORRECT
+& "C:\Users\Tung Manh Do\.venv\Scripts\python.exe" -m pip install ...
+# WRONG
+pip install ...
+python server.py
+```
+
+### 3.4 — UTF-8 without BOM for config files
+`claude_desktop_config.json` must be saved as UTF-8 **without** BOM. PowerShell's `Out-File` adds BOM → causes JSON parse error at position 4. Use Notepad (save as UTF-8) or:
+```powershell
+[System.IO.File]::WriteAllText($path, $content, [System.Text.UTF8Encoding]::new($false))
+```
+
+### 3.5 — scipy / Python 3.10 conflict (blocks Sprint 4 news module)
+`vnstock_news` requires `scipy >= 1.16.0`, which requires Python >= 3.11. The current venv is Python 3.10.6. **Do NOT import `vnstock_news` or `scipy` until Python is upgraded.** Python 3.11 upgrade is required before implementing `modules/news.py`.
+
+**Python 3.11 upgrade path (do before Sprint 4 news work):**
+```powershell
+# 1. Delete old venv
+Remove-Item -Recurse -Force "C:\Users\Tung Manh Do\.venv"
+
+# 2. Install Python 3.11 from python.org, tick "Add to PATH"
+# Verify:
+py -3.11 --version
+
+# 3. Create new venv at SAME PATH
+py -3.11 -m venv "C:\Users\Tung Manh Do\.venv"
+
+# 4. Bootstrap pip (vnstock_installer venv has no pip by default)
+& "C:\Users\Tung Manh Do\.venv\Scripts\python.exe" -m ensurepip --upgrade
+
+# 5. Install public packages
+& "C:\Users\Tung Manh Do\.venv\Scripts\python.exe" -m pip install -r requirements.txt
+
+# 6. Reinstall Gold packages via vnstock_installer
+& "C:\Users\Tung Manh Do\.venv\Scripts\python.exe" -m pip install --extra-index-url https://vnstocks.com/api/simple vnstock_installer
+& "C:\Users\Tung Manh Do\.venv\Scripts\python.exe" -m vnstock_installer
+
+# claude_desktop_config.json does NOT need changes — path is the same
+```
+
+### 3.6 — Vnstock API rules
+- `source=` parameter is **mandatory** in ALL `vnstock_data` calls (since v2.1.0)
+- TCBS screener is broken — use `Insights().screener()` (VCI) instead
+- Auth prints to stdout → must redirect before calling `register_user()`
+- Default source: `VCI` (most stable); fallback: `KBS` (works on cloud)
+
+### 3.7 — Monkeypatch target rule
+In pytest, monkeypatch must target the module **where the name is used**, not where it is defined.
+```python
+# server.py imports: from modules.analyst import get_latest_signals
+# CORRECT patch target:
+monkeypatch.setattr("server.get_latest_signals", mock_fn)
+# WRONG:
+monkeypatch.setattr("modules.analyst.get_latest_signals", mock_fn)
+```
+
+### 3.8 — Database naming
+- Database name: `vnstock_mcp` (NOT `vnstock`)
+- Application user: `vnstock` (NOT `postgres`)
+- All migrations must include `ALTER TABLE <table_name> OWNER TO vnstock;`
+- PostgreSQL CLI: `& "C:\Program Files\PostgreSQL\18\bin\psql.exe" -U postgres -d vnstock_mcp`
+
+### 3.9 — Config computed fields
+These are plain values, NOT Python properties:
+```python
+PRICE_CACHE_TTL_SECONDS = price_cache_ttl_minutes * 60   # not a @property
+OHLCV_CACHE_TTL_SECONDS = ohlcv_cache_ttl_minutes * 60  # not a @property
+```
+
+### 3.10 — Scheduler time parsing
+`scheduler.py` parses HH:MM format directly:
+```python
+hour = int(settings.SCHEDULER_EOD_TIME.split(":")[0])
+minute = int(settings.SCHEDULER_EOD_TIME.split(":")[1])
+```
+
+### 3.11 — NEVER guess function names
+This is the #1 source of bugs. Before writing any code that imports from existing modules:
+1. Ask Tùng to paste the relevant source file
+2. Use the exact names from the actual code
+3. If unsure, ask — never invent
+
+```python
+# BAD (assumed _data suffix):
+from modules.fetcher import fetch_price_history_data
+# GOOD: paste fetcher.py first, use the real function name
+```
+
+---
+
+## 4. CODEBASE ARCHITECTURE
+
+```
+vnstock-mcp/
+├── server.py              # FastMCP server, 16 MCP tools, STDIO transport
+├── scheduler.py           # Standalone APScheduler process (4 jobs)
+├── config.py              # pydantic-settings, loads from .env
+├── conftest.py            # pytest path fix: sys.path.insert(0, ...) for Windows
+├── watchlist.json         # 16 symbols (see Section 6)
+├── holidays.json          # Vietnam public holidays (needs 2027 data update)
+├── requirements.txt       # Public packages
+├── requirements-gold.txt  # Gold sponsor packages (vnstock_data, vnstock_pipeline, etc.)
+├── .env                   # Secrets — NEVER hardcode; no defaults in config.py
+├── .env.template          # Template for new machines
+├── logs/
+│   └── scheduler.log      # Rotating 5MB×3, English only
+├── migrations/
+│   ├── 001_init.sql       # price_history + fetch_log tables
+│   ├── 002_scheduler.sql  # scheduler_run table
+│   └── 003_signals.sql    # ta_signals table
+├── modules/
+│   ├── __init__.py
+│   ├── auth.py            # register_vnstock(), get_db_connection(), ping_db(), init_db()
+│   ├── fetcher.py         # Vnstock API wrappers (source= mandatory)
+│   ├── storage.py         # PostgreSQL upsert + query + fetch_ohlcv()
+│   ├── watchlist.py       # CRUD for watchlist.json
+│   ├── holiday.py         # is_trading_day() — reads holidays.json
+│   ├── eod_job.py         # run_eod_job() — SINGLE SOURCE OF TRUTH for EOD logic
+│   └── analyst.py         # RSI(14) + MACD(12,26,9) + 2-layer cache
+└── tests/
+    ├── test_sprint1.py        # 26 tests (Sprint 1 tools)
+    ├── test_sprint2.py        # Sprint 2 tests
+    ├── test_sprint2_v2.py     # Sprint 2 additional
+    ├── test_sprint3.py        # RSI/MACD signal tests
+    ├── test_sprint3_cache.py  # Cache layer tests
+    ├── test_clear_all_cache.py
+    ├── test_retry_warmup.py   # Retry logic + warmup job tests
+    └── test_config.py         # Config field tests (37 tests)
+```
+
+**Key design principle:** `eod_job.py` is the single source of truth for EOD fetch logic. Both `scheduler.py` (automated) and `trigger_eod_fetch` MCP tool (manual) call `run_eod_job()` from here. Never duplicate fetch logic.
+
+---
+
+## 5. MCP TOOLS (16 total)
+
+### Sprint 1 — Core fetch (7 tools)
+| Tool | Description |
+|---|---|
+| `fetch_price_history` | OHLCV history for a symbol |
+| `fetch_company_info` | Company overview |
+| `fetch_financial_report` | Balance sheet / income / cash flow |
+| `fetch_price_board` | Real-time price board for list of symbols |
+| `get_latest_fetch` | Check last fetch timestamp for symbol+data_type |
+| `get_cache_status` | Cache staleness status |
+| `query_db` | Read-only SQL query (max 1000 rows) |
+
+### Sprint 2 — Automation (4 tools)
+| Tool | Description |
+|---|---|
+| `add_to_watchlist` | Add symbol to watchlist.json |
+| `remove_from_watchlist` | Remove symbol from watchlist.json |
+| `trigger_eod_fetch` | Manually trigger EOD job (force=True bypasses trading day check) |
+| `get_scheduler_status` | Status of APScheduler jobs |
+
+### Sprint 3 — Analysis (5 tools confirmed from server.py)
+| Tool | Description |
+|---|---|
+| `get_signals` | Get RSI/MACD signals for a symbol (days=30 default) |
+| `analyze_symbol` | Full analysis: fetch OHLCV → compute → return signals (2-layer cache) |
+| `clear_analyst_cache` | Clear analyst RAM cache manually |
+| `get_ohlcv` | Get OHLCV data with RAM cache (TTL 1 hour) |
+| `clear_ohlcv_cache` | Clear OHLCV RAM cache (symbol="" clears all) |
+| `clear_all_cache` | Clear both analyst and OHLCV caches at once |
+
+> **Note:** Session summary said 19 tools; actual count from server.py is 16. Always use the count from real code.
+
+---
+
+## 6. WATCHLIST
+
+Current 16 symbols (reduced from 43 in Sprint 2 to focused bluechip set):
+
+```
+Banking: VCB, BID, CTG, MBB, VPB, ACB, STB, HDB, VIB, MSB, TCB
+Bluechip: VNM, FPT, HPG, VIC, MWG
+```
+
+watchlist.json path: `C:\Users\Tung Manh Do\Desktop\ATG\Trading Task\Sprint 1\vnstock-mcp\watchlist.json`
+
+---
+
+## 7. SCHEDULER JOBS (4 jobs in scheduler.py)
+
+| Job ID | Schedule | Function |
+|---|---|---|
+| `cache_clear` | 09:00 ICT Mon–Fri | Clear analyst RAM cache before trading day |
+| `warmup` | 14:55 ICT Mon–Fri | Pre-heat DB connection before EOD job |
+| `eod_fetch` | 15:00 ICT Mon–Fri | Fetch EOD prices + compute RSI/MACD signals |
+| `db_keepalive` | Every 30 min, all week | `SELECT 1` to keep TCP connection alive |
+
+`misfire_grace_time` = 3600s (so scheduler restart within 1 hour still fires EOD job)
+
+---
+
+## 8. DATABASE SCHEMA
+
+**DB:** `vnstock_mcp` | **User:** `vnstock` | **Host:** localhost
+
+| Table | Migration | Key Fields |
+|---|---|---|
+| `price_history` | 001_init.sql | symbol, time (timestamptz), open, high, low, close, volume, source |
+| `fetch_log` | 001_init.sql | job_id, symbol, data_type, fetched_at, row_count, status, error_msg |
+| `scheduler_run` | 002_scheduler.sql | run_id, job_type, started_at, finished_at, status |
+| `ta_signals` | 003_signals.sql | symbol, signal_date, indicator, value, signal (BUY/SELL/NEUTRAL), UNIQUE(symbol, signal_date, indicator) |
+
+All tables owned by user `vnstock`. Each migration must end with:
+```sql
+ALTER TABLE <table_name> OWNER TO vnstock;
+```
+
+---
+
+## 9. CONFIGURATION (.env fields)
+
+```env
+# Vnstock Gold API
+VNSTOCK_API_KEY=<required, no default>
+
+# PostgreSQL
+POSTGRES_HOST=localhost
+POSTGRES_PORT=5432
+POSTGRES_DB=vnstock_mcp
+POSTGRES_USER=vnstock
+POSTGRES_PASSWORD=<required, no default>
+
+# Cache TTL (in minutes — converted to seconds via * 60 in code)
+OHLCV_CACHE_TTL_MINUTES=60
+PRICE_CACHE_TTL_MINUTES=5
+
+# Scheduler times (HH:MM format, ICT)
+SCHEDULER_EOD_TIME=15:00
+SCHEDULER_CACHE_CLEAR_TIME=09:00
+
+# DB keepalive interval (minutes, 0 to disable)
+DB_KEEPALIVE_INTERVAL_MINUTES=30
+```
+
+Config constraints:
+- `VNSTOCK_API_KEY` and `POSTGRES_PASSWORD` have **no default values** — must be in `.env`
+- Gold API tier: `golden`, registered under name: Thuy Vu
+- Hardcoded API keys are **prohibited** (CEO security requirement)
+
+---
+
+## 10. CACHE ARCHITECTURE
+
+Two separate in-process RAM caches (both in `server.py` / `analyst.py`):
+
+**Analyst cache (`_price_cache` in `analyst.py`):**
+- Activates only during the ~few minutes the EOD job runs at 15:00
+- Stores OHLCV data fetched from DB to avoid repeated DB reads during signal computation
+- Cleared at 09:00 ICT daily (scheduled) and on-demand via `clear_analyst_cache` tool
+- Cache key: symbol string
+
+**OHLCV cache (`_ohlcv_cache` in `server.py`):**
+- Serves repeated `get_ohlcv(symbol, days)` calls within a session
+- Cache key: `f"{symbol}_{days}"` (e.g., `"VCB_30"`)
+- TTL: `OHLCV_CACHE_TTL_SECONDS` (= `OHLCV_CACHE_TTL_MINUTES * 60`)
+- Cleared via `clear_ohlcv_cache(symbol="")` (empty string clears all)
+
+**DB stale-check (in `analyze_symbol`):**
+- Checks `ta_signals` table for today's signals before recomputing
+- If today's signals exist → return from DB immediately (no recompute)
+- This handles 99% of `analyze_symbol` calls after EOD job runs
+
+---
+
+## 11. EOD JOB INTERNALS (eod_job.py)
+
+`run_eod_job()` flow:
+1. Check `is_trading_day()` from `holiday.py` (skips weekends + Vietnamese holidays)
+2. Load watchlist from `watchlist.json`
+3. For each symbol: `_fetch_one()` with retry logic
+4. Retry: 3 attempts, backoff 5s → 10s → 20s
+5. After fetch: call `compute_signals()` in `analyst.py`
+6. Log everything to `fetch_log` table
+
+`force=True` parameter on `trigger_eod_fetch` MCP tool bypasses trading day check.
+
+---
+
+## 12. VNSTOCK LIBRARY
+
+| Module | Version | Tier | Status |
+|---|---|---|---|
+| `vnstock` (Community) | v3.5.0 | Free | Active |
+| `vnstock_data` | v3.0.0 | Gold (Bronze+) | Active |
+| `vnstock_ta` | (verify) | Silver+ | Installed, active |
+| `vnstock_pipeline` | v2.0.1 | Gold only | Installed |
+| `vnstock_news` | v2.1.0 | Silver+ | **BLOCKED** until Python 3.11 upgrade |
+
+**7-layer Unified UI (vnstock_data v3.0.0):**
+```
+Market / Reference / Fundamental / Analytics / Alternative / Macro / Insights
+```
+
+**Default code pattern (Layer 2 — Core Adapter):**
+```python
+from vnstock_data import Quote, Finance, Trading, Company, Listing
+quote = Quote(symbol="VCI", source="VCI")   # source= MANDATORY
+df = quote.history(start="2024-01-01", end="2025-03-19", interval="d")
+```
+
+**DO NOT USE:**
+```python
+# BROKEN — TCBS screener
+from vnstock import Screener  # ← DO NOT USE
+
+# CORRECT
+from vnstock_data import Insights
+Insights().screener()
+```
+
+---
+
+## 13. SPRINT HISTORY & STATUS
+
+| Sprint | Theme | Status | Git Tag | Key Deliverables |
+|---|---|---|---|---|
+| S1 | Prove it works | ✅ Done | — | 7 MCP tools, price_history + fetch_log tables, 26 tests |
+| S2 | Automate it | ✅ Done | — | scheduler.py, APScheduler, watchlist CRUD, 4 tools, holiday.py, eod_job.py, 56 tests |
+| S3 | Make it smart | ✅ Done | v0.3.0 (main) | analyst.py RSI+MACD, 003_signals.sql, 2-layer cache, 4 scheduler jobs, ~158 tests |
+| S3.1 | Config + reliability | ⏳ develop branch | v0.3.1 (pending) | Configurable TTL + scheduler times, retry logic in eod_job.py, warmup job, test_config.py (37 tests), test_retry_warmup.py |
+| S4 | Make it aware | 🔄 In progress | — | README.md updated ✓, news + Telegram (pending Python upgrade) |
+| S5 | Make it solid | 📋 Planned | — | Docker, test coverage >80% all modules |
+| S6 | Make it complete | 📋 Planned | — | 20+ tools, intraday, FX, macro, full README |
+
+### Sprint 3 key technical decisions:
+- RSI(14) and MACD(12,26,9) implemented in pure pandas (not vnstock_ta directly) for reliability
+- Thresholds: RSI > 70 = overbought, RSI < 30 = oversold, MACD crossover detection
+- `ta_signals` table has `UNIQUE(symbol, signal_date, indicator)` for upsert
+
+### Sprint 3 bugs fixed:
+- RSI returning NaN for perfectly trending series → fixed in pandas calculation
+- Monkeypatch targeting wrong module namespace → server.get_latest_signals, not analyst.get_latest_signals
+- PostgreSQL table ownership error → must run `ALTER TABLE signals OWNER TO vnstock`
+- `PRICE_CACHE_TTL_SECONDS` declared twice in analyst.py → removed duplicate
+- EOD job not running on 2026-04-03 (scheduler restarted before 15:00) → fixed with misfire_grace_time=3600s
+
+### Sprint 4 Part 1 completed:
+- `README.md` updated to reflect current system state (full setup guide for new devs, English)
+
+---
+
+## 14. GIT STATE
+
+```
+main branch:   v0.3.0 (Sprint 3 complete)
+develop branch: Sprint 3 config improvements (v0.3.1 pending)
+                - Unified HH:MM config format
+                - DB TCP keepalive
+                - Retry logic in eod_job.py
+                - Warmup job at 14:55
+                - test_config.py (37 tests rewritten)
+                - test_retry_warmup.py (new)
+```
+
+**Pending before v0.3.1 tag:**
+- [ ] Run full test suite: `& "C:\Users\Tung Manh Do\.venv\Scripts\python.exe" -m pytest tests/ -v`
+- [ ] Commit test files, merge develop → main, tag v0.3.1
+- [ ] Update `holidays.json` with 2027 data (log warning currently active)
+
+**Branch strategy:**
+- `main` = live, working code. Never edit directly.
+- `develop` = staging. All new code goes here first.
+- `feature/<name>` = one task. Create → use → merge → delete.
+- `hotfix/<name>` = emergency fix only. Branch from main, merge back to both main and develop.
+
+**Commit message format:**
+```
+add:    add: news module with vnstock_news integration
+fix:    fix: null crash in price_board
+update: update: scheduler warmup time to 14:55
+remove: remove: hardcoded API key from config.py
+```
+
+**Version tags:**
+```
+v0.1.0 → Sprint 1 MVP
+v0.2.0 → Sprint 2 (automation)
+v0.3.0 → Sprint 3 (RSI/MACD) ← current main
+v0.3.1 → Sprint 3 config improvements ← pending
+v0.4.0 → Sprint 4 (news + Telegram)
+v0.5.0 → Sprint 5 (Docker)
+v1.0.0 → Sprint 6 (complete)
+```
+
+---
+
+## 15. SPRINT 4 PLAN — News + Telegram
+
+### Prerequisites (must do first)
+- [ ] Upgrade Python to 3.11 (see Section 3.5)
+- [ ] Tag v0.3.1 and merge develop → main (see Section 14)
+
+### New deliverables
+- `modules/news.py` — vnstock_news integration (requires Python 3.11)
+- `modules/alerter.py` — Telegram bot integration
+- New migration: `migrations/004_news.sql`
+- MCP tools: `get_news(symbol, limit)`, `search_news(keywords)`, `send_telegram(message)`
+- Scheduler: add post-EOD news crawl job (~15:02 ICT)
+
+### Telegram bot setup
+- Bot token goes in `.env` as `TELEGRAM_BOT_TOKEN`
+- Chat/group ID goes in `.env` as `TELEGRAM_CHAT_ID`
+- Never hardcode tokens
+
+### End-state workflow
+```
+15:00 → scheduler: fetch EOD + compute signals
+15:02 → scheduler: crawl news for watchlist symbols
+15:05 → user opens Claude Desktop
+       → Claude synthesizes: price data + signals + news from DB
+       → user reviews → approves → send_telegram tool fires
+```
+
+---
+
+## 16. WORKFLOW RULES FOR CLAUDE CODE
+
+### 16.1 — Never assume function names
+Read the actual source file before writing any code that imports from existing modules. Ask Tùng to paste the relevant file or its function signatures. Use exact names.
+
+### 16.2 — Check library versions before writing code
+```powershell
+& "C:\Users\Tung Manh Do\.venv\Scripts\python.exe" -m pip show apscheduler
+```
+APScheduler 3.x vs 4.x have incompatible APIs (`next_run_time` was removed in 4.x).
+
+### 16.3 — Code delivery format
+- Create APPLY guide: step-by-step instructions for integration
+- Clearly separate new files from patches to existing files
+- Include verification steps after each major integration step
+- Full PowerShell commands with absolute paths
+
+### 16.4 — Testing discipline
+- Write tests alongside new code, not as afterthought
+- Correct monkeypatch paths (Section 3.7)
+- Run full test suite after changes: `pytest tests/ -v`
+- Target: maintain > 80% coverage
+
+### 16.5 — Design before code
+For any new module or feature: present architecture with key design questions, get confirmation, then generate code.
+
+### 16.6 — Migration discipline
+Every new DB table needs:
+1. `migrations/00X_<name>.sql` file
+2. `ALTER TABLE <name> OWNER TO vnstock;` at the end
+3. `init_db()` in `auth.py` auto-runs all migrations on startup — verify this handles the new file
+
+---
+
+## 17. PRE-DELIVERY CHECKLIST
+
+Before delivering any code, verify:
+
+- [ ] All imports use exact function names from real codebase (not assumed)
+- [ ] No `print()` anywhere that could hit stdout during MCP operation
+- [ ] All log messages are in English only
+- [ ] File paths use Windows backslash format in user-facing commands
+- [ ] PowerShell commands use `& "full\path\to\python.exe"` syntax
+- [ ] No dependency on `vnstock_news` or `scipy` until Python is upgraded to 3.11
+- [ ] `source=` parameter included in all vnstock API calls
+- [ ] Tests use correct monkeypatch paths (module where name is USED, not defined)
+- [ ] New SQL tables have corresponding migration file AND `ALTER TABLE ... OWNER TO vnstock`
+- [ ] `auth.py`'s `init_db()` auto-runs new migration on startup
+- [ ] DB name is `vnstock_mcp` (not `vnstock`) in all SQL and connection strings
+- [ ] Config computed fields use multiplication, not @property
+
+---
+
+## 18. COMMUNICATION PREFERENCES
+
+- **Language:** Vietnamese by default. Switch to English if Tùng writes in English for that message.
+- **Be direct:** Diagnosis/solution first, then explain why. No padding.
+- **PowerShell:** Complete, copy-pasteable commands with full paths.
+- **Errors:** When Tùng pastes error logs, identify root cause immediately.
+- **File delivery:** Deliver complete files, not patches with `# ... rest of code`. Tùng prefers receiving the full final file.
+- **Reports to CEO:** Written in formal Vietnamese, structured format covering: what was done, technical details, test counts, next steps.
+- **Sprint completion:** Summary table of achievements, then explicit readiness statement for next sprint.
+
+---
+
+## 19. KNOWN PITFALLS REFERENCE
+
+| Pitfall | Root Cause | Fix |
+|---|---|---|
+| JSON parse error in Claude Desktop | `print()` or stdout output in server.py | Redirect stdout to stderr, use logger |
+| UnicodeEncodeError in logs | Vietnamese characters + CP1252 | English-only log messages |
+| `ModuleNotFoundError` in pytest | Missing conftest.py | Ensure conftest.py at root with sys.path.insert |
+| `NotSupportedError` from vnstock | Missing `source=` parameter | Always pass `source=` |
+| BOM in claude_desktop_config.json | PowerShell Out-File | Use Notepad (UTF-8) or WriteAllText |
+| `TypeError: run() got unexpected args` | Old FastMCP, passing host/port | Use `mcp.run()` with no arguments |
+| Wrong monkeypatch target | Patching definition module, not usage module | Patch `server.function_name` not `modules.module.function_name` |
+| `next_run_time` attribute error | APScheduler 4.x removed it | Use scheduler.get_jobs() instead |
+| Tables not writable by app | Postgres created as superuser | `ALTER TABLE x OWNER TO vnstock` in migration |
+| `pip install` hits wrong Python | Using bare pip | Always use full venv path |
+| vnstock_news import fails | scipy < 1.16.0, Python 3.10 | Upgrade Python to 3.11 first |
