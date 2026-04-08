@@ -5,7 +5,7 @@
 **Project:** AI MCP Trading System | **Owner:** ATG
 **Developer:** Tùng (Do Manh Tung) | **CEO / Stakeholder:** Vũ Quang Thụy (ATG)
 **Repository:** https://github.com/domtung11/vnstock-mcp (Private)
-**Current version:** v0.3.0 (Sprint 3 complete) | **Status:** Active development
+**Current version:** v0.3.1 (Sprint 3 + config improvements) | **Status:** Active development
 
 ---
 
@@ -100,7 +100,8 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 |--------|-------|------|--------|
 | S1 | Prove it works | MCP server + 7 tools + PostgreSQL storage | ✅ Complete — v0.1.0 |
 | S2 | Automate it | APScheduler EOD job at 15:00 ICT + watchlist CRUD + holiday awareness | ✅ Complete — v0.2.0 |
-| S3 | Make it smart | RSI + MACD signals, OHLCV cache layer, configurable TTL/schedule | ✅ Complete — v0.3.0 |
+| S3 | Make it smart | RSI + MACD signals, OHLCV cache layer, configurable TTL/schedule | ✅ Complete — v0.3.1 |
+| — | Dashboard | Artifact Dashboard system prompt + CLAUDE.md + expanded watchlist | ✅ Complete |
 | S4 | Make it aware | News crawling (vnstock_news) + Telegram alerts | 📋 Planned — requires Python 3.11 upgrade first |
 | S5 | Make it solid | Docker deployment, CI-enforced test coverage >80% | 📋 Planned |
 | S6 | Make it complete | 20+ MCP tools, intraday data, FX rates, macro indicators | 📋 Planned |
@@ -141,16 +142,22 @@ vnstock-mcp/
 │
 ├── conftest.py                # pytest path fix for Windows (sys.path insert)
 │
-├── watchlist.json             # 16 tracked symbols: VCB, VNM, FPT, HPG, VIC, TCB,
-│                              # MWG, BID, CTG, MBB, VPB, ACB, STB, HDB, VIB, MSB
+├── watchlist.json             # 18 tracked symbols: VCB, VNM, FPT, HPG, VIC, TCB,
+│                              # MWG, BID, CTG, MBB, VPB, ACB, STB, HDB, VIB, MSB,
+│                              # TCX, QCG
 │
 ├── holidays.json              # Vietnam public holiday calendar (2025–2026)
 │                              # ⚠️ Lunar holidays require manual annual update
 │
 ├── requirements.txt           # Public package dependencies
+├── requirements_sprint2.txt   # APScheduler + pytz dependencies
 ├── requirements-gold.txt      # Vnstock Gold sponsor package dependencies
+├── cloudflared.yml            # Cloudflare tunnel config
 ├── .env.template              # Environment variable template — copy to .env and fill in
 ├── .env                       # ⚠️ NOT committed — contains real secrets
+│
+├── prompts/
+│   └── dashboard_prompt.md    # Claude Desktop system prompt for HTML dashboard generation
 │
 ├── migrations/
 │   ├── 001_init.sql           # price_history + fetch_log tables
@@ -487,7 +494,7 @@ Get scheduler status
 
 ### Watchlist Management
 
-Current watchlist (16 symbols): `VCB, VNM, FPT, HPG, VIC, TCB, MWG, BID, CTG, MBB, VPB, ACB, STB, HDB, VIB, MSB`
+Current watchlist (18 symbols): `VCB, VNM, FPT, HPG, VIC, TCB, MWG, BID, CTG, MBB, VPB, ACB, STB, HDB, VIB, MSB, TCX, QCG`
 
 Manage via Claude Desktop:
 
@@ -506,7 +513,7 @@ Remove MSB from my watchlist
 14:55 ICT  → scheduler warms up DB connection
 
 15:00 ICT  → scheduler fires EOD fetch
-               → fetches OHLCV for 16 symbols (~3–10 seconds)
+               → fetches OHLCV for 18 symbols (~3–10 seconds)
                → computes RSI + MACD for each symbol
                → upserts to price_history + signals tables
                → logs run to scheduler_run
@@ -548,7 +555,7 @@ Run with coverage report:
 & "C:\Users\<YourUsername>\.venv\Scripts\python.exe" -m pytest tests/ --cov=. --cov-report=term-missing
 ```
 
-**Current test status:** ~198 tests | Coverage: >80%
+**Current test status:** 180 tests | Coverage: >80%
 
 | Test file | Coverage area |
 |-----------|---------------|
@@ -652,12 +659,12 @@ remove: remove: deprecated TCBS screener call
 |-----|-----------|--------|
 | `v0.1.0` | Sprint 1 — MCP working end-to-end | ✅ Tagged |
 | `v0.2.0` | Sprint 2 — Scheduler + automation | ✅ Tagged |
-| `v0.3.0` | Sprint 3 — RSI + MACD signals | ✅ Tagged on `main` |
-| `v0.3.1` | Sprint 3 — Unified config + DB keepalive + test_config.py | ⏳ Pending merge |
+| `v0.3.0` | Sprint 3 — RSI + MACD signals | ✅ Tagged |
+| `v0.3.1` | Sprint 3 — Unified config + DB keepalive + test_config.py | ✅ Tagged on `main` |
 | `v0.4.0` | Sprint 4 — News + Telegram | 📋 Planned |
 | `v0.5.0` | Sprint 5 — Docker + full CI coverage | 📋 Planned |
 | `v1.0.0` | Sprint 6 — Full product | 📋 Planned |
 
 ---
 
-*Last updated: 2026-04-07 | v0.3.0 complete — v0.3.1 pending*
+*Last updated: 2026-04-08 | v0.3.1 complete — Dashboard milestone done*
