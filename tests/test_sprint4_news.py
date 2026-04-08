@@ -1,0 +1,409 @@
+"""
+test_sprint4_news.py — News module tests (Sprint 4a)
+
+Tests: _match_symbol, get_news_for_symbol, search_news_articles,
+       run_news_crawl, get_news MCP tool, search_news MCP tool,
+       config defaults
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+
+import json
+import pytest
+import pandas as pd
+from unittest.mock import patch, MagicMock
+from datetime import datetime, timezone
+
+
+# ── _match_symbol ────────────────────────────────────────────────────────────
+
+class TestMatchSymbol:
+
+    def test_exact_ticker_match(self):
+        from modules.news import _match_symbol
+        result = _match_symbol("VCB tang manh hom nay", ["VCB", "FPT"])
+        assert result == "VCB"
+
+    def test_no_match_returns_none(self):
+        from modules.news import _match_symbol
+        result = _match_symbol("Thi truong bat dong san", ["VCB", "FPT"])
+        assert result is None
+
+    def test_case_insensitive_ticker(self):
+        from modules.news import _match_symbol
+        result = _match_symbol("fpt cong bo ket qua kinh doanh", ["VCB", "FPT"])
+        assert result == "FPT"
+
+    def test_word_boundary_avoids_false_positive(self):
+        from modules.news import _match_symbol
+        # "AVCB" should NOT match "VCB"
+        result = _match_symbol("AVCB khong phai VCB", ["VCB"])
+        # Should match because "VCB" appears as a separate word too
+        assert result == "VCB"
+
+    def test_word_boundary_no_match(self):
+        from modules.news import _match_symbol
+        # "TVCB" — VCB appears inside but not as word boundary
+        result = _match_symbol("TVCB gia tang manh", ["VCB"])
+        assert result is None
+
+    def test_alias_match(self):
+        from modules.news import _match_symbol
+        result = _match_symbol("Vietcombank bao lai ky luc", ["VCB", "FPT"])
+        assert result == "VCB"
+
+    def test_first_match_wins(self):
+        from modules.news import _match_symbol
+        # Both VCB and FPT in title -- first in list wins
+        result = _match_symbol("VCB va FPT dan dau thi truong", ["FPT", "VCB"])
+        assert result == "FPT"
+
+    def test_empty_symbols_list(self):
+        from modules.news import _match_symbol
+        result = _match_symbol("VCB tang manh", [])
+        assert result is None
+
+    def test_empty_title(self):
+        from modules.news import _match_symbol
+        result = _match_symbol("", ["VCB", "FPT"])
+        assert result is None
+
+
+# ── get_news_for_symbol ──────────────────────────────────────────────────────
+
+class TestGetNewsForSymbol:
+
+    def test_returns_list_of_dicts(self, monkeypatch):
+        mock_conn = MagicMock()
+        mock_cursor = MagicMock()
+        mock_cursor.fetchall.return_value = [
+            {"id": 1, "symbol": "VCB", "title": "VCB rises", "source_site": "cafef",
+             "url": "https://cafef.vn/1", "published_at": datetime(2026, 4, 8),
+             "fetched_at": datetime(2026, 4, 8), "summary": "test",
+             "category": "Finance", "author": "Author"},
+        ]
+        mock_conn.__enter__ = lambda s: mock_conn
+        mock_conn.__exit__ = MagicMock(return_value=False)
+        mock_conn.cursor.return_value.__enter__ = lambda s: mock_cursor
+        mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        monkeypatch.setattr("modules.news.get_db_connection", lambda: mock_conn)
+
+        from modules.news import get_news_for_symbol
+        result = get_news_for_symbol("VCB", days=7)
+        assert isinstance(result, list)
+        assert len(result) == 1
+        assert result[0]["symbol"] == "VCB"
+        assert result[0]["title"] == "VCB rises"
+
+    def test_empty_result(self, monkeypatch):
+        mock_conn = MagicMock()
+        mock_cursor = MagicMock()
+        mock_cursor.fetchall.return_value = []
+        mock_conn.__enter__ = lambda s: mock_conn
+        mock_conn.__exit__ = MagicMock(return_value=False)
+        mock_conn.cursor.return_value.__enter__ = lambda s: mock_cursor
+        mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        monkeypatch.setattr("modules.news.get_db_connection", lambda: mock_conn)
+
+        from modules.news import get_news_for_symbol
+        result = get_news_for_symbol("XYZ", days=7)
+        assert result == []
+
+    def test_db_error_returns_empty(self, monkeypatch):
+        monkeypatch.setattr("modules.news.get_db_connection",
+                            MagicMock(side_effect=Exception("DB down")))
+        from modules.news import get_news_for_symbol
+        result = get_news_for_symbol("VCB", days=7)
+        assert result == []
+
+    def test_symbol_uppercased(self, monkeypatch):
+        mock_conn = MagicMock()
+        mock_cursor = MagicMock()
+        mock_cursor.fetchall.return_value = []
+        mock_conn.__enter__ = lambda s: mock_conn
+        mock_conn.__exit__ = MagicMock(return_value=False)
+        mock_conn.cursor.return_value.__enter__ = lambda s: mock_cursor
+        mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        monkeypatch.setattr("modules.news.get_db_connection", lambda: mock_conn)
+
+        from modules.news import get_news_for_symbol
+        get_news_for_symbol("vcb", days=7)
+        call_args = mock_cursor.execute.call_args[0]
+        assert call_args[1][0] == "VCB"
+
+
+# ── search_news_articles ────────────────────────────────────────────────────
+
+class TestSearchNewsArticles:
+
+    def test_returns_list(self, monkeypatch):
+        mock_conn = MagicMock()
+        mock_cursor = MagicMock()
+        mock_cursor.fetchall.return_value = [
+            {"id": 1, "symbol": "VCB", "title": "VCB news", "source_site": "cafef",
+             "url": "https://cafef.vn/1", "published_at": datetime(2026, 4, 8),
+             "fetched_at": datetime(2026, 4, 8), "summary": "test",
+             "category": "Finance", "author": "Author"},
+        ]
+        mock_conn.__enter__ = lambda s: mock_conn
+        mock_conn.__exit__ = MagicMock(return_value=False)
+        mock_conn.cursor.return_value.__enter__ = lambda s: mock_cursor
+        mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        monkeypatch.setattr("modules.news.get_db_connection", lambda: mock_conn)
+
+        from modules.news import search_news_articles
+        result = search_news_articles("VCB", limit=10)
+        assert isinstance(result, list)
+        assert len(result) == 1
+
+    def test_limit_capped_at_50(self, monkeypatch):
+        mock_conn = MagicMock()
+        mock_cursor = MagicMock()
+        mock_cursor.fetchall.return_value = []
+        mock_conn.__enter__ = lambda s: mock_conn
+        mock_conn.__exit__ = MagicMock(return_value=False)
+        mock_conn.cursor.return_value.__enter__ = lambda s: mock_cursor
+        mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        monkeypatch.setattr("modules.news.get_db_connection", lambda: mock_conn)
+
+        from modules.news import search_news_articles
+        search_news_articles("test", limit=100)
+        call_args = mock_cursor.execute.call_args[0]
+        # Third param is the capped limit
+        assert call_args[1][2] == 50
+
+    def test_ilike_pattern(self, monkeypatch):
+        mock_conn = MagicMock()
+        mock_cursor = MagicMock()
+        mock_cursor.fetchall.return_value = []
+        mock_conn.__enter__ = lambda s: mock_conn
+        mock_conn.__exit__ = MagicMock(return_value=False)
+        mock_conn.cursor.return_value.__enter__ = lambda s: mock_cursor
+        mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        monkeypatch.setattr("modules.news.get_db_connection", lambda: mock_conn)
+
+        from modules.news import search_news_articles
+        search_news_articles("ngan hang", limit=10)
+        call_args = mock_cursor.execute.call_args[0]
+        assert call_args[1][0] == "%ngan hang%"
+        assert call_args[1][1] == "%ngan hang%"
+
+    def test_db_error_returns_empty(self, monkeypatch):
+        monkeypatch.setattr("modules.news.get_db_connection",
+                            MagicMock(side_effect=Exception("DB down")))
+        from modules.news import search_news_articles
+        result = search_news_articles("test")
+        assert result == []
+
+
+# ── run_news_crawl ──────────────────────────────────────────────────────────
+
+class TestRunNewsCrawl:
+
+    def test_disabled_returns_early(self, monkeypatch):
+        mock_settings = MagicMock()
+        mock_settings.news_fetch_enabled = False
+        monkeypatch.setattr("modules.news.settings", mock_settings)
+
+        from modules.news import run_news_crawl
+        result = run_news_crawl()
+        assert result["status"] == "disabled"
+        assert result["articles_fetched"] == 0
+
+    def test_success_with_mock_crawler(self, monkeypatch):
+        mock_settings = MagicMock()
+        mock_settings.news_fetch_enabled = True
+        mock_settings.news_max_articles_per_symbol = 5
+        monkeypatch.setattr("modules.news.settings", mock_settings)
+        monkeypatch.setattr("modules.news.get_symbols", lambda: ["VCB", "FPT"])
+
+        # Mock _crawl_site to avoid real network calls
+        def mock_crawl_site(site_name, limit, symbols):
+            return {"articles_fetched": 3, "articles_matched": 1, "errors": []}
+
+        monkeypatch.setattr("modules.news._crawl_site", mock_crawl_site)
+
+        from modules.news import run_news_crawl
+        result = run_news_crawl(sites=["cafef"])
+        assert result["status"] == "success"
+        assert result["articles_fetched"] == 3
+        assert result["articles_matched"] == 1
+        assert result["triggered_by"] == "manual"
+
+    def test_partial_on_errors(self, monkeypatch):
+        mock_settings = MagicMock()
+        mock_settings.news_fetch_enabled = True
+        mock_settings.news_max_articles_per_symbol = 5
+        monkeypatch.setattr("modules.news.settings", mock_settings)
+        monkeypatch.setattr("modules.news.get_symbols", lambda: ["VCB"])
+
+        call_count = {"n": 0}
+        def mock_crawl_site(site_name, limit, symbols):
+            call_count["n"] += 1
+            if call_count["n"] == 1:
+                return {"articles_fetched": 2, "articles_matched": 1, "errors": []}
+            return {"articles_fetched": 0, "articles_matched": 0,
+                    "errors": [f"{site_name}: timeout"]}
+
+        monkeypatch.setattr("modules.news._crawl_site", mock_crawl_site)
+
+        from modules.news import run_news_crawl
+        result = run_news_crawl(sites=["cafef", "vietstock"])
+        assert result["status"] == "partial"
+        assert result["articles_fetched"] == 2
+
+    def test_failed_when_all_error(self, monkeypatch):
+        mock_settings = MagicMock()
+        mock_settings.news_fetch_enabled = True
+        mock_settings.news_max_articles_per_symbol = 5
+        monkeypatch.setattr("modules.news.settings", mock_settings)
+        monkeypatch.setattr("modules.news.get_symbols", lambda: ["VCB"])
+
+        def mock_crawl_site(site_name, limit, symbols):
+            return {"articles_fetched": 0, "articles_matched": 0,
+                    "errors": [f"{site_name}: fail"]}
+
+        monkeypatch.setattr("modules.news._crawl_site", mock_crawl_site)
+
+        from modules.news import run_news_crawl
+        result = run_news_crawl(sites=["cafef"])
+        assert result["status"] == "failed"
+
+    def test_triggered_by_scheduler(self, monkeypatch):
+        mock_settings = MagicMock()
+        mock_settings.news_fetch_enabled = True
+        mock_settings.news_max_articles_per_symbol = 5
+        monkeypatch.setattr("modules.news.settings", mock_settings)
+        monkeypatch.setattr("modules.news.get_symbols", lambda: [])
+        monkeypatch.setattr("modules.news._crawl_site",
+                            lambda s, limit, symbols: {"articles_fetched": 0,
+                                                       "articles_matched": 0, "errors": []})
+
+        from modules.news import run_news_crawl
+        result = run_news_crawl(triggered_by="scheduler", sites=["cafef"])
+        assert result["triggered_by"] == "scheduler"
+
+
+# ── _crawl_site internals ───────────────────────────────────────────────────
+
+class TestCrawlSite:
+
+    def test_empty_dataframe(self, monkeypatch):
+        monkeypatch.setattr("modules.news.get_db_connection", MagicMock())
+
+        mock_bc_class = MagicMock()
+        mock_bc_instance = MagicMock()
+        mock_bc_instance.fetch_articles.return_value = pd.DataFrame()
+        mock_bc_class.return_value = mock_bc_instance
+
+        import modules.news as news_mod
+        with patch.object(news_mod, "_crawl_site", wraps=news_mod._crawl_site):
+            # Patch BatchCrawler inside the function via vnstock_news import
+            with patch.dict("sys.modules", {"vnstock_news": MagicMock(BatchCrawler=mock_bc_class)}):
+                result = news_mod._crawl_site("cafef", limit=5, symbols=["VCB"])
+        assert result["articles_fetched"] == 0
+
+    def test_crawl_exception_handled(self, monkeypatch):
+        import modules.news as news_mod
+        with patch.dict("sys.modules", {"vnstock_news": MagicMock(
+                BatchCrawler=MagicMock(side_effect=Exception("network error")))}):
+            result = news_mod._crawl_site("cafef", limit=5, symbols=["VCB"])
+        assert "cafef" in result["errors"][0]
+
+
+# ── MCP tools ────────────────────────────────────────────────────────────────
+
+class TestTriggerNewsCrawlTool:
+
+    def test_returns_valid_json(self, monkeypatch):
+        monkeypatch.setattr("server.run_news_crawl", lambda triggered_by: {
+            "status": "success", "triggered_by": triggered_by,
+            "articles_fetched": 5, "articles_matched": 2,
+            "sites_crawled": ["cafef"], "duration_ms": 1234, "errors": None,
+        })
+        from server import trigger_news_crawl
+        result = json.loads(trigger_news_crawl())
+        assert result["status"] == "success"
+        assert result["triggered_by"] == "manual"
+        assert result["articles_fetched"] == 5
+
+    def test_passes_manual_trigger(self, monkeypatch):
+        captured = {}
+        def mock_crawl(triggered_by):
+            captured["triggered_by"] = triggered_by
+            return {"status": "success"}
+        monkeypatch.setattr("server.run_news_crawl", mock_crawl)
+        from server import trigger_news_crawl
+        trigger_news_crawl()
+        assert captured["triggered_by"] == "manual"
+
+
+class TestGetNewsTool:
+
+    def test_returns_valid_json(self, monkeypatch):
+        monkeypatch.setattr("server.get_news_for_symbol", lambda symbol, days: [
+            {"id": 1, "title": "VCB up", "url": "https://test.com/1"}
+        ])
+        from server import get_news
+        result = json.loads(get_news("VCB", days=7))
+        assert result["symbol"] == "VCB"
+        assert result["days"] == 7
+        assert result["count"] == 1
+        assert len(result["articles"]) == 1
+
+    def test_empty_news(self, monkeypatch):
+        monkeypatch.setattr("server.get_news_for_symbol", lambda symbol, days: [])
+        from server import get_news
+        result = json.loads(get_news("FPT"))
+        assert result["count"] == 0
+        assert result["articles"] == []
+
+
+class TestSearchNewsTool:
+
+    def test_returns_valid_json(self, monkeypatch):
+        monkeypatch.setattr("server.search_news_articles", lambda query, limit: [
+            {"id": 1, "title": "ngan hang test", "url": "https://test.com/1"}
+        ])
+        from server import search_news
+        result = json.loads(search_news("ngan hang", limit=5))
+        assert result["keywords"] == "ngan hang"
+        assert result["count"] == 1
+
+    def test_limit_passed_correctly(self, monkeypatch):
+        captured = {}
+        def mock_search(query, limit):
+            captured["limit"] = limit
+            return []
+        monkeypatch.setattr("server.search_news_articles", mock_search)
+        from server import search_news
+        search_news("test", limit=100)
+        # server.py caps at 50
+        assert captured["limit"] == 50
+
+
+# ── Config defaults ──────────────────────────────────────────────────────────
+
+class TestNewsConfigDefaults:
+
+    def setup_method(self):
+        from config import get_settings
+        get_settings.cache_clear()
+
+    def teardown_method(self):
+        from config import get_settings
+        get_settings.cache_clear()
+
+    def test_news_fetch_enabled_default(self):
+        from config import get_settings
+        assert get_settings().news_fetch_enabled is True
+
+    def test_news_cache_ttl_minutes_default(self):
+        from config import get_settings
+        assert get_settings().news_cache_ttl_minutes == 120
+
+    def test_news_max_articles_per_symbol_default(self):
+        from config import get_settings
+        assert get_settings().news_max_articles_per_symbol == 20

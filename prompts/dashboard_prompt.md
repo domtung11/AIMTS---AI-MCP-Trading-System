@@ -6,7 +6,7 @@
 2. Start a **new conversation**
 3. Copy everything between `=== PROMPT START ===` and `=== PROMPT END ===` below
 4. Paste it as your message and press Enter
-5. Wait ~2 minutes — Claude will make ~27 sequential tool calls
+5. Wait ~2-3 minutes — Claude will make ~28 sequential tool calls
 6. When done, Claude outputs a `html` code block — copy its contents and save as `dashboard_YYYYMMDD.html`
 7. Double-click the saved file to open in your browser
 
@@ -85,19 +85,85 @@ volumes:       [row["volume"] for row in response["data"]]
 
 ---
 
-## STEP 5 — Write the Vietnamese market commentary
+## STEP 5 — Fetch latest news from database
 
-Based on all signals data from Step 2, write **3–5 sentences in Vietnamese**.
+Call `query_db` with the following SQL:
+
+```sql
+SELECT id, symbol, title, source_site, url, published_at, summary, category FROM news_articles ORDER BY published_at DESC NULLS LAST LIMIT 60
+```
+
+From the returned rows (`response["data"]`), pick the **10 most notable, important, and high-impact** headlines. Selection criteria (in priority order):
+- **Impact level** — prioritize market-moving news: earnings reports, M&A, policy changes, regulatory actions, macroeconomic data over routine/minor news
+- **Relevance to watchlist** — prefer articles matched to watchlist symbols (non-null `symbol`)
+- **Source diversity** — don't pick 10 from the same site
+- **Recency** — prefer articles from the last 48 hours
+
+If fewer than 10 articles exist, use all available.
+
+Record each selected headline:
+```
+rank:         1..10
+title:        article title
+source_site:  "cafef" | "vietstock" | "vneconomy"
+url:          article URL
+published_at: formatted as "DD/MM/YYYY HH:MM"
+symbol:       matched symbol or null
+summary:      article summary (if available)
+```
+
+If `response["data"]` is empty or `query_db` fails, set `NEWS_DATA = []` and skip Steps 6 and 8.
+
+---
+
+## STEP 6 — Analyze headlines and assess sentiment
+
+For each of the 10 selected headlines from Step 5:
+
+1. **Assess sentiment** based on the title and summary:
+   - `POSITIVE` — good news for the stock/market (earnings beat, expansion, policy support, etc.)
+   - `NEGATIVE` — bad news (losses, investigation, downturn, regulatory risk, etc.)
+   - `NEUTRAL` — informational or mixed
+2. **Write 1–2 sentences of analysis in Vietnamese** explaining why this headline matters for investors
+
+After processing all headlines, write an **overall news sentiment paragraph** (3–5 sentences in Vietnamese) that summarizes:
+- The dominant sentiment trend across all headlines
+- Key themes emerging from the news (e.g., banking sector strength, real estate concerns)
+- Any notable outliers or surprising headlines
+
+Store results as:
+- `NEWS_DATA` — array of 10 headline objects with sentiment and analysis fields added
+- `NEWS_SENTIMENT` — the overall sentiment paragraph
+
+---
+
+## STEP 7 — Write the Vietnamese technical market commentary
+
+Based on all signals data from Step 2 (technical indicators only — news is analyzed separately), write **3–5 sentences in Vietnamese**.
 
 Requirements:
 - Name specific symbols with their RSI values and signals
 - Mention any MACD crosses (bullish or bearish) by symbol name
 - End with a one-sentence overall market tone assessment
-- Store this text as `AI_SUMMARY`
+- Store this text as `TECHNICAL_SUMMARY`
 
 ---
 
-## STEP 6 — Generate the complete HTML file
+## STEP 8 — Combined Technical + Fundamental insights
+
+Using both the technical signals (from Step 2) and the news analysis (from Step 6), write a **holistic synthesis in Vietnamese** (3–5 sentences).
+
+Requirements:
+- Show how technical signals and news interact (e.g., "FPT has a bullish MACD cross AND positive earnings news, reinforcing the uptrend signal")
+- Identify any conflicts between signals and news (e.g., "HPG shows oversold RSI but news reports weak steel demand — caution warranted")
+- End with a combined outlook sentence
+- Store this text as `COMBINED_INSIGHTS`
+
+If `NEWS_DATA` is empty (no news available), set `COMBINED_INSIGHTS` to a sentence noting that only technical analysis is available today.
+
+---
+
+## STEP 9 — Generate the complete HTML file
 
 Using all data collected above, produce the full HTML below with every `/* fill in */` placeholder replaced with real data.
 
@@ -156,8 +222,33 @@ const SCHEDULER_STATUS = {
   status:           "success"   // "success" | "partial" | "failed" | "N/A"
 };
 
-// ── AI_SUMMARY ───────────────────────────────────────────────────────
-const AI_SUMMARY = `...Vietnamese market commentary from Step 5...`;
+// ── NEWS_DATA ────────────────────────────────────────────────────────
+// 10 most notable headlines from Step 5, with sentiment from Step 6.
+const NEWS_DATA = [
+  {
+    rank:         1,
+    title:        "FPT đạt lợi nhuận kỷ lục quý I/2026",
+    source_site:  "cafef",
+    url:          "https://cafef.vn/...",
+    published_at: "08/04/2026 13:30",  // DD/MM/YYYY HH:MM
+    symbol:       "FPT",               // matched watchlist symbol, or null
+    sentiment:    "POSITIVE",          // "POSITIVE" | "NEGATIVE" | "NEUTRAL"
+    analysis:     "Kết quả kinh doanh vượt kỳ vọng..."  // 1-2 sentences in Vietnamese
+  },
+  // ... 10 entries total (or fewer if database has less)
+];
+
+// ── NEWS_SENTIMENT ───────────────────────────────────────────────────
+// Overall news sentiment paragraph from Step 6.
+const NEWS_SENTIMENT = `...overall news sentiment summary in Vietnamese...`;
+
+// ── TECHNICAL_SUMMARY ────────────────────────────────────────────────
+// Vietnamese technical market commentary from Step 7 (signals-based only).
+const TECHNICAL_SUMMARY = `...Vietnamese technical commentary from Step 7...`;
+
+// ── COMBINED_INSIGHTS ────────────────────────────────────────────────
+// Synthesis of technical signals + news from Step 8.
+const COMBINED_INSIGHTS = `...combined Technical + Fundamental analysis in Vietnamese...`;
 
 // ── DASHBOARD_DATE ───────────────────────────────────────────────────
 const DASHBOARD_DATE = "07/04/2026";   // DD/MM/YYYY
@@ -218,6 +309,27 @@ const DASHBOARD_DATE = "07/04/2026";   // DD/MM/YYYY
     .sig-bullish-cross { background: #bbf7d0; color: #166534; }
     .sig-bearish-cross { background: #fecaca; color: #991b1b; }
     .sig-error         { background: #f1f5f9; color: #94a3b8; font-style: italic; }
+
+    /* Sentiment chips (news) */
+    .sig-positive { background: #dcfce7; color: #166534; }
+    .sig-negative { background: #fee2e2; color: #991b1b; }
+
+    /* News section */
+    .news-list { display: flex; flex-direction: column; gap: 0; }
+    .news-item { display: grid; grid-template-columns: 36px 1fr auto; gap: 12px; align-items: start; padding: 12px 0; border-bottom: 1px solid #f1f5f9; }
+    .news-item:last-child { border-bottom: none; }
+    .news-rank { font-size: 13px; font-weight: 700; color: #64748b; text-align: center; padding-top: 2px; }
+    .news-content { min-width: 0; }
+    .news-title { font-size: 13px; font-weight: 600; color: #0f172a; margin-bottom: 4px; }
+    .news-title a { color: inherit; text-decoration: none; }
+    .news-title a:hover { color: #2563eb; text-decoration: underline; }
+    .news-meta { font-size: 11px; color: #94a3b8; margin-bottom: 6px; }
+    .news-analysis { font-size: 13px; color: #475569; line-height: 1.6; }
+    .news-sentiment-badge { justify-self: start; padding-top: 2px; }
+    .news-overall { margin-top: 16px; padding-top: 16px; border-top: 2px solid #e2e8f0; }
+
+    /* Combined insights card */
+    .combined-card { background: #fefce8; border: 1px solid #fde68a; border-radius: 8px; padding: 16px 20px; line-height: 1.75; color: #713f12; font-size: 14px; }
 
     /* Chart toggle */
     .chart-toggle { display: flex; gap: 8px; margin-bottom: 16px; }
@@ -301,14 +413,37 @@ const DASHBOARD_DATE = "07/04/2026";   // DD/MM/YYYY
     </div>
   </div>
 
-  <!-- AI SUMMARY -->
+  <!-- NEWS ANALYSIS -->
+  <div class="section" id="news-section">
+    <div class="section-header">
+      <span>📰</span>
+      <span class="section-title">Phân tích tin tức</span>
+    </div>
+    <div class="section-body">
+      <div class="news-list" id="news-list"></div>
+      <div class="news-overall ai-card" id="news-sentiment" style="display:none;"></div>
+    </div>
+  </div>
+
+  <!-- TECHNICAL SUMMARY -->
   <div class="section">
     <div class="section-header">
       <span>🧠</span>
-      <span class="section-title">Nhận định thị trường</span>
+      <span class="section-title">Nhận định kỹ thuật</span>
     </div>
     <div class="section-body">
       <div class="ai-card" id="ai-summary"></div>
+    </div>
+  </div>
+
+  <!-- COMBINED INSIGHTS -->
+  <div class="section" id="combined-section">
+    <div class="section-header">
+      <span>🔗</span>
+      <span class="section-title">Tổng hợp kỹ thuật & tin tức</span>
+    </div>
+    <div class="section-body">
+      <div class="combined-card" id="combined-insights"></div>
     </div>
   </div>
 
@@ -322,7 +457,10 @@ const DASHBOARD_DATE = "07/04/2026";   // DD/MM/YYYY
 const SYMBOLS_DATA = [ /* fill in */ ];
 const OHLCV_DATA   = [ /* fill in */ ];
 const SCHEDULER_STATUS = { /* fill in */ };
-const AI_SUMMARY   = ``;
+const NEWS_DATA    = [ /* fill in */ ];
+const NEWS_SENTIMENT = ``;
+const TECHNICAL_SUMMARY = ``;
+const COMBINED_INSIGHTS = ``;
 const DASHBOARD_DATE = "";
 
 // ═══════════════════════════════════════════════════════════════
@@ -341,6 +479,16 @@ const SIG_VI = {
   NEUTRAL:       "Trung tính",
   BULLISH_CROSS: "Cắt lên",
   BEARISH_CROSS: "Cắt xuống"
+};
+const SENTIMENT_CSS = {
+  POSITIVE: "sig-positive",
+  NEGATIVE: "sig-negative",
+  NEUTRAL:  "sig-neutral"
+};
+const SENTIMENT_VI = {
+  POSITIVE: "Tích cực",
+  NEGATIVE: "Tiêu cực",
+  NEUTRAL:  "Trung tính"
 };
 
 // ═══════════════════════════════════════════════════════════════
@@ -448,6 +596,38 @@ function renderCharts() {
   });
 }
 
+function renderNews() {
+  const section = document.getElementById("news-section");
+  const combinedSection = document.getElementById("combined-section");
+  if (!NEWS_DATA || NEWS_DATA.length === 0) {
+    section.style.display = "none";
+    combinedSection.style.display = "none";
+    return;
+  }
+  const list = document.getElementById("news-list");
+  NEWS_DATA.forEach(item => {
+    const sCss = SENTIMENT_CSS[item.sentiment] || "sig-neutral";
+    const sLbl = SENTIMENT_VI[item.sentiment]  || item.sentiment;
+    const symbolTag = item.symbol ? ` · <span class="sym">${item.symbol}</span>` : "";
+    const div = document.createElement("div");
+    div.className = "news-item";
+    div.innerHTML = `
+      <div class="news-rank">${item.rank}</div>
+      <div class="news-content">
+        <div class="news-title"><a href="${item.url}" target="_blank" rel="noopener">${item.title}</a></div>
+        <div class="news-meta">${item.source_site} · ${item.published_at}${symbolTag}</div>
+        <div class="news-analysis">${item.analysis}</div>
+      </div>
+      <div class="news-sentiment-badge"><span class="sig ${sCss}">${sLbl}</span></div>`;
+    list.appendChild(div);
+  });
+  if (NEWS_SENTIMENT) {
+    const overall = document.getElementById("news-sentiment");
+    overall.textContent = NEWS_SENTIMENT;
+    overall.style.display = "block";
+  }
+}
+
 function showTopN(n) {
   const total = OHLCV_DATA.length;
   document.querySelectorAll(".chart-card").forEach(card => {
@@ -492,7 +672,9 @@ window.onload = function () {
   renderHeader();
   renderTable();
   renderCharts();
-  document.getElementById("ai-summary").textContent = AI_SUMMARY;
+  renderNews();
+  document.getElementById("ai-summary").textContent = TECHNICAL_SUMMARY;
+  document.getElementById("combined-insights").textContent = COMBINED_INSIGHTS;
   document.getElementById("gen-time").textContent = new Date().toLocaleString("vi-VN");
   // Disable buttons that exceed available data on load
   const total = OHLCV_DATA.length;

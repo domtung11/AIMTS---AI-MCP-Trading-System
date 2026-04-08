@@ -1,7 +1,7 @@
 # AIMTS — AI MCP Trading System
 **Developer:** Tùng (Đỗ Mạnh Tùng) | **CEO / Project Owner:** Vũ Quang Thụy (ATG)
-**Current version:** v0.3.1 (Sprint 3 complete + config improvements) | Dashboard milestone done
-**Next:** Sprint 4 — News + Telegram (blocked on Python 3.11 upgrade)
+**Current version:** v0.4.0-dev (Sprint 4a — News module in progress) | Dashboard milestone done
+**Next:** Sprint 4b — Telegram alerts
 **Last updated:** 2026-04-08
 
 ---
@@ -31,7 +31,7 @@ scheduler.py fetches EOD at 15:00
 | Component | Detail |
 |---|---|
 | OS | Windows 11 |
-| Python (venv) | 3.10.6 via `C:\Users\Tung Manh Do\.venv` (created by vnstock_installer) |
+| Python (venv) | 3.14.4 via `C:\Users\Tung Manh Do\.venv` (upgraded from 3.10.6) |
 | Python (system) | 3.10 + 3.13 installed — use ONLY the venv |
 | PostgreSQL | v18, running locally, DB name: `vnstock_mcp`, user: `vnstock` |
 | Claude Desktop | Latest version, MCP via STDIO transport |
@@ -86,8 +86,8 @@ python server.py
 [System.IO.File]::WriteAllText($path, $content, [System.Text.UTF8Encoding]::new($false))
 ```
 
-### 3.5 — scipy / Python 3.10 conflict (blocks Sprint 4 news module)
-`vnstock_news` requires `scipy >= 1.16.0`, which requires Python >= 3.11. The current venv is Python 3.10.6. **Do NOT import `vnstock_news` or `scipy` until Python is upgraded.** Python 3.11 upgrade is required before implementing `modules/news.py`.
+### 3.5 — Python version (RESOLVED)
+Python upgraded from 3.10.6 → 3.14.4. `vnstock_news` v2.2.0 and `scipy` are now available. The `lxml` package must also be installed for XML sitemap parsing (`pip install lxml`).
 
 **Python 3.11 upgrade path (do before Sprint 4 news work):**
 ```powershell
@@ -188,7 +188,8 @@ vnstock-mcp/
 ├── migrations/
 │   ├── 001_init.sql       # price_history + fetch_log tables
 │   ├── 002_scheduler.sql  # scheduler_run table
-│   └── 003_signals.sql    # ta_signals table
+│   ├── 003_signals.sql    # ta_signals table
+│   └── 004_news.sql       # news_articles table
 ├── modules/
 │   ├── __init__.py
 │   ├── auth.py            # register_vnstock(), get_db_connection(), ping_db(), init_db()
@@ -197,7 +198,8 @@ vnstock-mcp/
 │   ├── watchlist.py       # CRUD for watchlist.json
 │   ├── holiday.py         # is_trading_day() — reads holidays.json
 │   ├── eod_job.py         # run_eod_job() — SINGLE SOURCE OF TRUTH for EOD logic
-│   └── analyst.py         # RSI(14) + MACD(12,26,9) + 2-layer cache
+│   ├── analyst.py         # RSI(14) + MACD(12,26,9) + 2-layer cache
+│   └── news.py            # News crawling via vnstock_news + symbol matching
 └── tests/
     ├── test_sprint1.py        # 30 tests (Sprint 1 tools)
     ├── test_sprint2.py        # 15 tests (scheduler + watchlist + holiday)
@@ -206,14 +208,15 @@ vnstock-mcp/
     ├── test_sprint3_cache.py  # 38 tests (cache behaviour)
     ├── test_clear_all_cache.py # 9 tests (cache-clearing tools)
     ├── test_retry_warmup.py   # 16 tests (retry logic + warmup job)
-    └── test_config.py         # 31 tests (config loading + format validation)
+    ├── test_config.py         # 31 tests (config loading + format validation)
+    └── test_sprint4_news.py   # 31 tests (news module + MCP tools + config)
 ```
 
 **Key design principle:** `eod_job.py` is the single source of truth for EOD fetch logic. Both `scheduler.py` (automated) and `trigger_eod_fetch` MCP tool (manual) call `run_eod_job()` from here. Never duplicate fetch logic.
 
 ---
 
-## 5. MCP TOOLS (16 total)
+## 5. MCP TOOLS (19 total)
 
 ### Sprint 1 — Core fetch (7 tools)
 | Tool | Description |
@@ -243,6 +246,13 @@ vnstock-mcp/
 | `get_ohlcv` | Get OHLCV data with RAM cache (TTL 1 hour) |
 | `clear_ohlcv_cache` | Clear OHLCV RAM cache (symbol="" clears all) |
 
+### Sprint 4a — News (3 tools)
+| Tool | Description |
+|---|---|
+| `trigger_news_crawl` | Manually trigger news crawler (crawls cafef, vietstock, vneconomy) |
+| `get_news` | Get news articles for a symbol (days=7 default) |
+| `search_news` | Search news by keyword in title/summary (limit=10 default) |
+
 ---
 
 ## 6. WATCHLIST
@@ -259,13 +269,14 @@ watchlist.json path: `C:\Users\Tung Manh Do\Desktop\ATG\Trading Task\Sprint 1\vn
 
 ---
 
-## 7. SCHEDULER JOBS (4 jobs in scheduler.py)
+## 7. SCHEDULER JOBS (5 jobs in scheduler.py)
 
 | Job ID | Schedule | Function |
 |---|---|---|
 | `cache_clear` | 09:00 ICT Mon–Fri | Clear analyst RAM cache before trading day |
 | `warmup` | 14:55 ICT Mon–Fri | Pre-heat DB connection before EOD job |
 | `eod_fetch` | 15:00 ICT Mon–Fri | Fetch EOD prices + compute RSI/MACD signals |
+| `news_crawl` | 15:02 ICT Mon–Fri | Post-EOD news crawl from financial sites |
 | `db_keepalive` | Every 30 min, all week | `SELECT 1` to keep TCP connection alive |
 
 `misfire_grace_time` = 3600s (so scheduler restart within 1 hour still fires EOD job)
@@ -282,6 +293,7 @@ watchlist.json path: `C:\Users\Tung Manh Do\Desktop\ATG\Trading Task\Sprint 1\vn
 | `fetch_log` | 001_init.sql | job_id, symbol, data_type, fetched_at, row_count, status, error_msg |
 | `scheduler_run` | 002_scheduler.sql | run_id, job_type, started_at, finished_at, status |
 | `ta_signals` | 003_signals.sql | symbol, signal_date, indicator, value, signal (BUY/SELL/NEUTRAL), UNIQUE(symbol, signal_date, indicator) |
+| `news_articles` | 004_news.sql | symbol (nullable), title, source_site, url (UNIQUE), published_at, fetched_at, summary, content, category, author |
 
 All tables owned by user `vnstock`. Each migration must end with:
 ```sql
@@ -321,6 +333,11 @@ SCHEDULER_CACHE_CLEAR_TIME=09:00
 
 # DB keepalive interval (minutes, 0 to disable)
 DB_KEEPALIVE_INTERVAL_MINUTES=30
+
+# News module (Sprint 4a)
+NEWS_FETCH_ENABLED=true
+NEWS_CACHE_TTL_MINUTES=120
+NEWS_MAX_ARTICLES_PER_SYMBOL=20
 ```
 
 Config constraints:
@@ -412,11 +429,12 @@ Insights().screener()
 | S3 | Make it smart | ✅ Done | v0.3.0 | analyst.py RSI+MACD, 003_signals.sql, 2-layer cache, 4 scheduler jobs |
 | S3.1 | Config + reliability | ✅ Done | v0.3.1 | Configurable TTL + scheduler times, retry logic, warmup job, test_config.py, test_retry_warmup.py |
 | Dashboard | Artifact Dashboard | ✅ Done | — | dashboard_prompt.md, CLAUDE.md, README.md updated, watchlist expanded to 18 |
-| S4 | Make it aware | 📋 Planned | — | News (vnstock_news) + Telegram alerts — blocked on Python 3.11 upgrade |
+| S4a | Make it aware (News) | 🔧 In Progress | — | modules/news.py, 004_news.sql, get_news + search_news tools, scheduler news_crawl job, 31 tests |
+| S4b | Make it aware (Telegram) | 📋 Planned | — | modules/alerter.py, send_telegram tool, Telegram bot integration |
 | S5 | Make it solid | 📋 Planned | — | Docker, test coverage >80% all modules |
 | S6 | Make it complete | 📋 Planned | — | 20+ tools, intraday, FX, macro, full README |
 
-**Total tests:** 180 across 8 test files (30+15+15+26+38+9+16+31)
+**Total tests:** 202 across 9 test files (30+15+15+26+38+9+16+31+31 [Sprint 4a news])
 
 ### Sprint 3 key technical decisions:
 - RSI(14) and MACD(12,26,9) implemented in pure pandas (not vnstock_ta directly) for reliability
@@ -447,7 +465,9 @@ develop branch: synced with main
 
 **Pending:**
 - [ ] Update `holidays.json` with 2027 data (log warning currently active)
-- [ ] Upgrade Python to 3.11 before Sprint 4 (news module requires scipy >= 1.16.0)
+- [x] Upgrade Python to 3.14 (done — vnstock_news + scipy now available)
+- [ ] Run migration 004_news.sql on production DB
+- [x] Add lxml to requirements.txt (done)
 
 **Branch strategy:**
 - `main` = live, working code. Never edit directly.

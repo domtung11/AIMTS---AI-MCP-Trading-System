@@ -165,6 +165,27 @@ def scheduled_eod():
         logger.error(f"Scheduled EOD job raised an exception: {exc}", exc_info=True)
 
 
+def scheduled_news_crawl():
+    """Post-EOD news crawl for watchlist symbols."""
+    logger.info("=" * 60)
+    logger.info("News crawl job triggered by scheduler")
+    logger.info("=" * 60)
+    try:
+        from modules.news import run_news_crawl
+        result = run_news_crawl(triggered_by="scheduler")
+        logger.info("-" * 60)
+        logger.info(f"Status      : {result.get('status', '').upper()}")
+        logger.info(f"Fetched     : {result.get('articles_fetched', 0)} articles")
+        logger.info(f"Matched     : {result.get('articles_matched', 0)} to symbols")
+        logger.info(f"Sites       : {result.get('sites_crawled', [])}")
+        logger.info(f"Duration    : {result.get('duration_ms')} ms")
+        if result.get("errors"):
+            logger.warning(f"Errors      : {result['errors']}")
+        logger.info("-" * 60)
+    except Exception as exc:
+        logger.error(f"Scheduled news crawl raised an exception: {exc}", exc_info=True)
+
+
 if __name__ == "__main__":
     logger.info("=" * 60)
     logger.info("VnStock Scheduler starting")
@@ -188,6 +209,12 @@ if __name__ == "__main__":
     logger.info(f"Cache clear scheduled -- runs Mon-Fri at {_settings.scheduler_cache_clear_time} ICT")
     logger.info(f"Warm-up job scheduled -- runs Mon-Fri at {_eod_hour:02d}:{max(0, _eod_minute - 5):02d} ICT")
     logger.info(f"EOD job scheduled    -- runs Mon-Fri at {_settings.scheduler_eod_time} ICT")
+    _news_minute = _eod_minute + 2
+    _news_hour = _eod_hour
+    if _news_minute >= 60:
+        _news_minute -= 60
+        _news_hour += 1
+    logger.info(f"News crawl scheduled -- runs Mon-Fri at {_news_hour:02d}:{_news_minute:02d} ICT")
     if _settings.db_keepalive_interval_minutes > 0:
         logger.info(f"DB keepalive scheduled -- every {_settings.db_keepalive_interval_minutes} min")
     else:
@@ -244,6 +271,21 @@ if __name__ == "__main__":
         ),
         id="eod_fetch",
         name="EOD Price Fetch",
+        misfire_grace_time=3600,
+        coalesce=True,
+    )
+
+    # Job 5: Post-EOD news crawl (2 minutes after EOD)
+    scheduler.add_job(
+        scheduled_news_crawl,
+        trigger=CronTrigger(
+            hour=_news_hour,
+            minute=_news_minute,
+            timezone=ICT,
+            day_of_week="mon-fri",
+        ),
+        id="news_crawl",
+        name="Post-EOD News Crawl",
         misfire_grace_time=3600,
         coalesce=True,
     )

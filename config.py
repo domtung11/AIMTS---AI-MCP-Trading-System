@@ -40,6 +40,11 @@ class Settings(BaseSettings):
     # DB keepalive interval (minutes) -- 0 = disabled
     db_keepalive_interval_minutes: int = 30
 
+    # News module (Sprint 4a)
+    news_fetch_enabled: bool = True
+    news_cache_ttl_minutes: int = 120
+    news_max_articles_per_symbol: int = 20
+
     # -- Convenience properties -----------------------------------------------
 
     @property

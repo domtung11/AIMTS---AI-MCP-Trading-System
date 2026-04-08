@@ -8,6 +8,7 @@ from modules.eod_job import run_eod_job
 from modules.holiday import get_upcoming_holidays
 from modules.analyst import get_latest_signals, get_latest_price, compute_signals, _price_cache
 from modules.storage import fetch_ohlcv as _fetch_ohlcv
+from modules.news import get_news_for_symbol, search_news_articles, run_news_crawl
 
 # Fix Windows encoding FIRST before anything else
 os.environ["PYTHONIOENCODING"] = "utf-8"
@@ -510,6 +511,77 @@ def clear_analyst_cache() -> str:
             "message": "RAM cache cleared. Will be rebuilt on next analyze_symbol call.",
         },
         ensure_ascii=False,
+    )
+
+
+@mcp.tool()
+def trigger_news_crawl() -> str:
+    """
+    Manually trigger the news crawler to fetch articles from financial news sites.
+
+    Crawls cafef, vietstock, vneconomy for recent articles, matches them
+    to watchlist symbols by title, and stores in the news_articles table.
+
+    Use this to populate the news database before calling get_news or search_news.
+
+    Returns:
+        JSON summary with status, articles_fetched, articles_matched, and duration.
+    """
+    result = run_news_crawl(triggered_by="manual")
+    return json.dumps(result, ensure_ascii=False, default=str)
+
+
+@mcp.tool()
+def get_news(symbol: str, days: int = 7) -> str:
+    """
+    Return news articles related to a stock symbol from the last N days.
+
+    Articles are matched to symbols by checking if the stock ticker or company
+    name appears in the article title.
+
+    Args:
+        symbol: Stock ticker e.g. 'VCB', 'FPT'.
+        days:   Number of days to look back (default 7).
+
+    Returns:
+        JSON with news articles for the symbol.
+    """
+    articles = get_news_for_symbol(symbol, days=days)
+    return json.dumps(
+        {
+            "symbol": symbol.upper(),
+            "days": days,
+            "count": len(articles),
+            "articles": articles,
+        },
+        ensure_ascii=False,
+        default=str,
+    )
+
+
+@mcp.tool()
+def search_news(keywords: str, limit: int = 10) -> str:
+    """
+    Search news articles by keyword in title or summary.
+
+    Searches across all crawled articles regardless of symbol matching.
+
+    Args:
+        keywords: Search query string.
+        limit:    Maximum number of results (default 10, max 50).
+
+    Returns:
+        JSON with matching news articles.
+    """
+    articles = search_news_articles(keywords, limit=min(limit, 50))
+    return json.dumps(
+        {
+            "keywords": keywords,
+            "count": len(articles),
+            "articles": articles,
+        },
+        ensure_ascii=False,
+        default=str,
     )
 
 
