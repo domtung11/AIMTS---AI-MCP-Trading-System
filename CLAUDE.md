@@ -1,7 +1,8 @@
 # AIMTS — AI MCP Trading System
 **Developer:** Tùng (Đỗ Mạnh Tùng) | **CEO / Project Owner:** Vũ Quang Thụy (ATG)
-**Current Sprint:** Sprint 4 — Part 1 (News + Telegram — in progress)
-**Last updated:** 2026-04-07
+**Current version:** v0.3.1 (Sprint 3 complete + config improvements) | Dashboard milestone done
+**Next:** Sprint 4 — News + Telegram (blocked on Python 3.11 upgrade)
+**Last updated:** 2026-04-08
 
 ---
 
@@ -136,11 +137,12 @@ monkeypatch.setattr("modules.analyst.get_latest_signals", mock_fn)
 - PostgreSQL CLI: `& "C:\Program Files\PostgreSQL\18\bin\psql.exe" -U postgres -d vnstock_mcp`
 
 ### 3.9 — Config computed fields
-These are plain values, NOT Python properties:
+TTL conversions are plain inline multiplication, NOT Python properties:
 ```python
 PRICE_CACHE_TTL_SECONDS = price_cache_ttl_minutes * 60   # not a @property
 OHLCV_CACHE_TTL_SECONDS = ohlcv_cache_ttl_minutes * 60  # not a @property
 ```
+The only `@property` in config.py is `postgres_dsn` (computed connection string). Do not add more properties.
 
 ### 3.10 — Scheduler time parsing
 `scheduler.py` parses HH:MM format directly:
@@ -171,12 +173,16 @@ vnstock-mcp/
 ├── scheduler.py           # Standalone APScheduler process (4 jobs)
 ├── config.py              # pydantic-settings, loads from .env
 ├── conftest.py            # pytest path fix: sys.path.insert(0, ...) for Windows
-├── watchlist.json         # 16 symbols (see Section 6)
+├── watchlist.json         # 18 symbols (see Section 6)
 ├── holidays.json          # Vietnam public holidays (needs 2027 data update)
 ├── requirements.txt       # Public packages
+├── requirements_sprint2.txt # APScheduler + pytz dependencies
 ├── requirements-gold.txt  # Gold sponsor packages (vnstock_data, vnstock_pipeline, etc.)
+├── cloudflared.yml        # Cloudflare tunnel config
 ├── .env                   # Secrets — NEVER hardcode; no defaults in config.py
 ├── .env.template          # Template for new machines
+├── prompts/
+│   └── dashboard_prompt.md # Claude Desktop system prompt for HTML dashboard generation
 ├── logs/
 │   └── scheduler.log      # Rotating 5MB×3, English only
 ├── migrations/
@@ -193,14 +199,14 @@ vnstock-mcp/
 │   ├── eod_job.py         # run_eod_job() — SINGLE SOURCE OF TRUTH for EOD logic
 │   └── analyst.py         # RSI(14) + MACD(12,26,9) + 2-layer cache
 └── tests/
-    ├── test_sprint1.py        # 26 tests (Sprint 1 tools)
-    ├── test_sprint2.py        # Sprint 2 tests
-    ├── test_sprint2_v2.py     # Sprint 2 additional
-    ├── test_sprint3.py        # RSI/MACD signal tests
-    ├── test_sprint3_cache.py  # Cache layer tests
-    ├── test_clear_all_cache.py
-    ├── test_retry_warmup.py   # Retry logic + warmup job tests
-    └── test_config.py         # Config field tests (37 tests)
+    ├── test_sprint1.py        # 30 tests (Sprint 1 tools)
+    ├── test_sprint2.py        # 15 tests (scheduler + watchlist + holiday)
+    ├── test_sprint2_v2.py     # 15 tests (EOD job integration)
+    ├── test_sprint3.py        # 26 tests (RSI/MACD signal computation)
+    ├── test_sprint3_cache.py  # 38 tests (cache behaviour)
+    ├── test_clear_all_cache.py # 9 tests (cache-clearing tools)
+    ├── test_retry_warmup.py   # 16 tests (retry logic + warmup job)
+    └── test_config.py         # 31 tests (config loading + format validation)
 ```
 
 **Key design principle:** `eod_job.py` is the single source of truth for EOD fetch logic. Both `scheduler.py` (automated) and `trigger_eod_fetch` MCP tool (manual) call `run_eod_job()` from here. Never duplicate fetch logic.
@@ -236,19 +242,17 @@ vnstock-mcp/
 | `clear_analyst_cache` | Clear analyst RAM cache manually |
 | `get_ohlcv` | Get OHLCV data with RAM cache (TTL 1 hour) |
 | `clear_ohlcv_cache` | Clear OHLCV RAM cache (symbol="" clears all) |
-| `clear_all_cache` | Clear both analyst and OHLCV caches at once |
-
-> **Note:** Session summary said 19 tools; actual count from server.py is 16. Always use the count from real code.
 
 ---
 
 ## 6. WATCHLIST
 
-Current 16 symbols (reduced from 43 in Sprint 2 to focused bluechip set):
+Current 18 symbols:
 
 ```
 Banking: VCB, BID, CTG, MBB, VPB, ACB, STB, HDB, VIB, MSB, TCB
 Bluechip: VNM, FPT, HPG, VIC, MWG
+Other: TCX, QCG
 ```
 
 watchlist.json path: `C:\Users\Tung Manh Do\Desktop\ATG\Trading Task\Sprint 1\vnstock-mcp\watchlist.json`
@@ -299,9 +303,17 @@ POSTGRES_DB=vnstock_mcp
 POSTGRES_USER=vnstock
 POSTGRES_PASSWORD=<required, no default>
 
+# MCP Server (not used in STDIO mode, but declared in config.py)
+MCP_HOST=0.0.0.0
+MCP_PORT=8000
+
+# App
+DEFAULT_SOURCE=VCI
+LOG_LEVEL=INFO
+
 # Cache TTL (in minutes — converted to seconds via * 60 in code)
 OHLCV_CACHE_TTL_MINUTES=60
-PRICE_CACHE_TTL_MINUTES=5
+PRICE_CACHE_TTL_MINUTES=60
 
 # Scheduler times (HH:MM format, ICT)
 SCHEDULER_EOD_TIME=15:00
@@ -313,6 +325,8 @@ DB_KEEPALIVE_INTERVAL_MINUTES=30
 
 Config constraints:
 - `VNSTOCK_API_KEY` and `POSTGRES_PASSWORD` have **no default values** — must be in `.env`
+- `postgres_dsn` is the only `@property` in config.py (computed from host/port/db/user/password)
+- TTL conversion fields (`OHLCV_CACHE_TTL_SECONDS`, `PRICE_CACHE_TTL_SECONDS`) are plain inline multiplication, NOT properties
 - Gold API tier: `golden`, registered under name: Thuy Vu
 - Hardcoded API keys are **prohibited** (CEO security requirement)
 
@@ -393,13 +407,16 @@ Insights().screener()
 
 | Sprint | Theme | Status | Git Tag | Key Deliverables |
 |---|---|---|---|---|
-| S1 | Prove it works | ✅ Done | — | 7 MCP tools, price_history + fetch_log tables, 26 tests |
-| S2 | Automate it | ✅ Done | — | scheduler.py, APScheduler, watchlist CRUD, 4 tools, holiday.py, eod_job.py, 56 tests |
-| S3 | Make it smart | ✅ Done | v0.3.0 (main) | analyst.py RSI+MACD, 003_signals.sql, 2-layer cache, 4 scheduler jobs, ~158 tests |
-| S3.1 | Config + reliability | ⏳ develop branch | v0.3.1 (pending) | Configurable TTL + scheduler times, retry logic in eod_job.py, warmup job, test_config.py (37 tests), test_retry_warmup.py |
-| S4 | Make it aware | 🔄 In progress | — | README.md updated ✓, news + Telegram (pending Python upgrade) |
+| S1 | Prove it works | ✅ Done | v0.1.0 | 7 MCP tools, price_history + fetch_log tables, 30 tests |
+| S2 | Automate it | ✅ Done | v0.2.0 | scheduler.py, APScheduler, watchlist CRUD, 4 tools, holiday.py, eod_job.py |
+| S3 | Make it smart | ✅ Done | v0.3.0 | analyst.py RSI+MACD, 003_signals.sql, 2-layer cache, 4 scheduler jobs |
+| S3.1 | Config + reliability | ✅ Done | v0.3.1 | Configurable TTL + scheduler times, retry logic, warmup job, test_config.py, test_retry_warmup.py |
+| Dashboard | Artifact Dashboard | ✅ Done | — | dashboard_prompt.md, CLAUDE.md, README.md updated, watchlist expanded to 18 |
+| S4 | Make it aware | 📋 Planned | — | News (vnstock_news) + Telegram alerts — blocked on Python 3.11 upgrade |
 | S5 | Make it solid | 📋 Planned | — | Docker, test coverage >80% all modules |
 | S6 | Make it complete | 📋 Planned | — | 20+ tools, intraday, FX, macro, full README |
+
+**Total tests:** 180 across 8 test files (30+15+15+26+38+9+16+31)
 
 ### Sprint 3 key technical decisions:
 - RSI(14) and MACD(12,26,9) implemented in pure pandas (not vnstock_ta directly) for reliability
@@ -413,28 +430,24 @@ Insights().screener()
 - `PRICE_CACHE_TTL_SECONDS` declared twice in analyst.py → removed duplicate
 - EOD job not running on 2026-04-03 (scheduler restarted before 15:00) → fixed with misfire_grace_time=3600s
 
-### Sprint 4 Part 1 completed:
-- `README.md` updated to reflect current system state (full setup guide for new devs, English)
+### Dashboard milestone completed:
+- `prompts/dashboard_prompt.md` — system prompt for Claude Desktop to generate self-contained HTML dashboard
+- `CLAUDE.md` — comprehensive project instructions added
+- `README.md` — full setup guide for new developers (English)
+- Watchlist expanded from 16 → 18 symbols (added TCX, QCG)
 
 ---
 
 ## 14. GIT STATE
 
 ```
-main branch:   v0.3.0 (Sprint 3 complete)
-develop branch: Sprint 3 config improvements (v0.3.1 pending)
-                - Unified HH:MM config format
-                - DB TCP keepalive
-                - Retry logic in eod_job.py
-                - Warmup job at 14:55
-                - test_config.py (37 tests rewritten)
-                - test_retry_warmup.py (new)
+main branch:    v0.3.1 merged + Dashboard milestone (commit adcdf1d)
+develop branch: synced with main
 ```
 
-**Pending before v0.3.1 tag:**
-- [ ] Run full test suite: `& "C:\Users\Tung Manh Do\.venv\Scripts\python.exe" -m pytest tests/ -v`
-- [ ] Commit test files, merge develop → main, tag v0.3.1
+**Pending:**
 - [ ] Update `holidays.json` with 2027 data (log warning currently active)
+- [ ] Upgrade Python to 3.11 before Sprint 4 (news module requires scipy >= 1.16.0)
 
 **Branch strategy:**
 - `main` = live, working code. Never edit directly.
@@ -454,9 +467,9 @@ remove: remove: hardcoded API key from config.py
 ```
 v0.1.0 → Sprint 1 MVP
 v0.2.0 → Sprint 2 (automation)
-v0.3.0 → Sprint 3 (RSI/MACD) ← current main
-v0.3.1 → Sprint 3 config improvements ← pending
-v0.4.0 → Sprint 4 (news + Telegram)
+v0.3.0 → Sprint 3 (RSI/MACD)
+v0.3.1 → Sprint 3 config improvements ← current main
+v0.4.0 → Sprint 4 (news + Telegram) ← next
 v0.5.0 → Sprint 5 (Docker)
 v1.0.0 → Sprint 6 (complete)
 ```
@@ -466,8 +479,8 @@ v1.0.0 → Sprint 6 (complete)
 ## 15. SPRINT 4 PLAN — News + Telegram
 
 ### Prerequisites (must do first)
+- [x] Tag v0.3.1 and merge develop → main ✅
 - [ ] Upgrade Python to 3.11 (see Section 3.5)
-- [ ] Tag v0.3.1 and merge develop → main (see Section 14)
 
 ### New deliverables
 - `modules/news.py` — vnstock_news integration (requires Python 3.11)
