@@ -234,8 +234,8 @@ class TestWarmupJobRegistration:
         s = get_settings()
         ICT = pytz.timezone("Asia/Ho_Chi_Minh")
 
-        warmup_minute = s.scheduler_eod_minute - 5
-        warmup_hour = s.scheduler_eod_hour
+        warmup_hour = int(s.scheduler_eod_time.split(":")[0])
+        warmup_minute = int(s.scheduler_eod_time.split(":")[1]) - 5
         if warmup_minute < 0:
             warmup_minute += 60
             warmup_hour -= 1
@@ -283,8 +283,8 @@ class TestWarmupJobRegistration:
         """With default settings (EOD=15:00), warm-up runs at 14:55."""
         from config import get_settings
         s = get_settings()
-        warmup_minute = s.scheduler_eod_minute - 5
-        warmup_hour = s.scheduler_eod_hour
+        warmup_hour = int(s.scheduler_eod_time.split(":")[0])
+        warmup_minute = int(s.scheduler_eod_time.split(":")[1]) - 5
         if warmup_minute < 0:
             warmup_minute += 60
             warmup_hour -= 1
