@@ -163,7 +163,51 @@ If `NEWS_DATA` is empty (no news available), set `COMBINED_INSIGHTS` to a senten
 
 ---
 
-## STEP 9 — Generate the complete HTML file
+## STEP 9 — Generate Trade Setups
+
+Adopt the persona of a **Senior Vietnamese Stock Trader with 20+ years of experience in both swing trading and positional trading**. You have deep knowledge of Vietnamese market microstructure, sector rotation, and price action. You are reviewing all data from Steps 2–8 to identify the highest-conviction trade setups.
+
+Using the technical signals (Step 2), OHLCV price data (Step 4), and news analysis (Step 6), generate **1 to 5 trade setups**. Only include setups where your conviction is **5/10 or higher**.
+
+For each setup, determine:
+
+```
+symbol:        watchlist symbol
+direction:     "LONG" or "SHORT"
+type:          "SWING" (3-5 trading days) or "POSITIONAL" (2-4 weeks)
+timeframe:     expected holding period in Vietnamese (e.g., "3-5 ngày", "2-4 tuần")
+entry:         entry price (based on support/resistance levels from OHLCV data)
+entry_type:    "market" (enter at next open) | "limit" (wait for price) | "breakout" (enter on confirmation above/below key level)
+entry_note:    1-sentence entry instruction in Vietnamese
+sl:            stop loss price (below entry for LONG, above entry for SHORT)
+tp1:           first take profit target (conservative)
+tp2:           second take profit target (ambitious)
+rr:            risk:reward ratio as string "1:X.X" — formula: abs(tp1 - entry) / abs(entry - sl) for LONG
+score:         conviction score 1-10 (integer)
+position_pct:  suggested portfolio allocation: score 8-10 → 5, score 6-7 → 3, score 5 → 2
+reasoning:     2-4 sentences in Vietnamese explaining the setup logic — MUST reference BOTH technicals and fundamentals (or note absence of news)
+invalidation:  1 sentence in Vietnamese describing what would invalidate this setup
+technicals:    brief summary of RSI + MACD status for this symbol
+fundamentals:  brief summary of relevant news sentiment, or null if no news matched this symbol
+```
+
+**Setup selection criteria (in priority order):**
+1. Strong technical signal alignment (RSI oversold/overbought + MACD cross in same direction)
+2. News confirmation (positive news + bullish technicals, or negative news + bearish technicals)
+3. Clear support/resistance levels visible in OHLCV 30-day data (recent swing highs/lows)
+4. Favorable risk:reward ratio (minimum 1:1.2)
+
+**SHORT setups:** Only generate SHORT setups when ALL of these align: RSI > 70 (overbought), MACD bearish cross, AND negative news sentiment. SHORT setups are rare — most days will have LONG-only setups.
+
+**If no symbols meet the minimum 5/10 score**, set `TRADE_SETUPS = []`. This is a valid outcome — staying out of the market is a strategy.
+
+If `NEWS_DATA` is empty, base all setups purely on technical analysis. Set `fundamentals` to `null` for every setup and note in the `reasoning` that no news data was available for confirmation.
+
+Sort setups by `score` descending. Store the result as `TRADE_SETUPS`.
+
+---
+
+## STEP 10 — Generate the complete HTML file
 
 Using all data collected above, produce the full HTML below with every `/* fill in */` placeholder replaced with real data.
 
@@ -249,6 +293,32 @@ const TECHNICAL_SUMMARY = `...Vietnamese technical commentary from Step 7...`;
 // ── COMBINED_INSIGHTS ────────────────────────────────────────────────
 // Synthesis of technical signals + news from Step 8.
 const COMBINED_INSIGHTS = `...combined Technical + Fundamental analysis in Vietnamese...`;
+
+// ── TRADE_SETUPS ─────────────────────────────────────────────────────
+// Top 1-5 highest-conviction trade setups from Step 9.
+// Empty array [] if no setups meet the minimum 5/10 score threshold.
+const TRADE_SETUPS = [
+  {
+    symbol:        "FPT",
+    direction:     "LONG",              // "LONG" | "SHORT"
+    type:          "SWING",             // "SWING" | "POSITIONAL"
+    timeframe:     "3-5 ngày",          // expected holding period
+    entry:         145.00,              // entry price
+    entry_type:    "limit",             // "market" | "limit" | "breakout"
+    entry_note:    "Mua tại vùng hỗ trợ 144-145", // Vietnamese
+    sl:            140.00,              // stop loss
+    tp1:           152.00,              // take profit 1 (conservative)
+    tp2:           158.00,              // take profit 2 (ambitious)
+    rr:            "1:1.4",             // risk:reward ratio (to TP1)
+    score:         8,                   // 1-10 conviction score
+    position_pct:  5,                   // suggested % of portfolio
+    reasoning:     "RSI 35 gần vùng quá bán...",  // 2-4 sentences in Vietnamese
+    invalidation:  "Phá vỡ hỗ trợ 140 với khối lượng lớn", // Vietnamese
+    technicals:    "RSI: 35.2 (gần quá bán), MACD: Cắt lên", // summary
+    fundamentals:  "Lợi nhuận Q1 vượt kỳ vọng 15%"  // or null if no news
+  },
+  // ... 1-5 entries, sorted by score descending
+];
 
 // ── DASHBOARD_DATE ───────────────────────────────────────────────────
 const DASHBOARD_DATE = "07/04/2026";   // DD/MM/YYYY
@@ -354,6 +424,45 @@ const DASHBOARD_DATE = "07/04/2026";   // DD/MM/YYYY
     .export-btn { padding: 6px 16px; border: 1px solid #e2e8f0; border-radius: 6px; background: white; color: #64748b; font-size: 13px; font-weight: 500; cursor: pointer; transition: all .15s; }
     .export-btn:hover { border-color: #2563eb; color: #2563eb; }
     .export-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    /* Trade Setups */
+    .setups-disclaimer { background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 12px 16px; font-size: 12px; color: #991b1b; line-height: 1.6; margin-bottom: 16px; }
+    .setups-grid { display: flex; flex-direction: column; gap: 16px; }
+    .setups-empty { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 24px; text-align: center; color: #64748b; font-size: 14px; line-height: 1.6; }
+
+    .setup-card { background: #faf5ff; border: 1px solid #e9d5ff; border-radius: 8px; padding: 16px 20px; }
+    .setup-header { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+    .setup-symbol { font-size: 16px; font-weight: 700; color: #1e40af; }
+    .setup-badges { display: flex; gap: 6px; }
+
+    .sig-long  { background: #dcfce7; color: #166534; }
+    .sig-short { background: #fee2e2; color: #991b1b; }
+    .sig-swing { background: #e0e7ff; color: #3730a3; }
+    .sig-positional { background: #fef3c7; color: #92400e; }
+
+    .setup-score { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+    .score-bar { width: 80px; height: 8px; background: #e2e8f0; border-radius: 4px; overflow: hidden; }
+    .score-fill { height: 100%; border-radius: 4px; }
+    .score-fill-high   { background: #22c55e; }
+    .score-fill-medium { background: #f59e0b; }
+    .score-fill-low    { background: #ef4444; }
+    .score-label { font-size: 13px; font-weight: 700; color: #581c87; }
+
+    .setup-levels { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 12px; }
+    .level-item { background: white; border-radius: 6px; padding: 8px 10px; text-align: center; border: 1px solid #f1f5f9; }
+    .level-label { display: block; font-size: 10px; font-weight: 600; color: #94a3b8; text-transform: uppercase; margin-bottom: 2px; }
+    .level-value { display: block; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .level-note { display: block; font-size: 10px; color: #64748b; margin-top: 2px; }
+    .level-entry .level-value { color: #2563eb; }
+    .level-sl .level-value { color: #dc2626; }
+    .level-tp1 .level-value, .level-tp2 .level-value { color: #16a34a; }
+    .level-rr .level-value { color: #7c3aed; }
+
+    .setup-meta { display: flex; gap: 16px; font-size: 12px; color: #64748b; margin-bottom: 10px; }
+    .setup-reasoning { font-size: 13px; color: #475569; line-height: 1.6; margin-bottom: 8px; }
+    .reasoning-tech, .reasoning-fund { font-size: 12px; color: #64748b; margin-bottom: 4px; }
+    .reasoning-text { margin-top: 6px; }
+    .setup-invalidation { font-size: 12px; color: #b91c1c; background: #fff1f2; border-radius: 4px; padding: 6px 10px; }
   </style>
 </head>
 <body>
@@ -447,6 +556,26 @@ const DASHBOARD_DATE = "07/04/2026";   // DD/MM/YYYY
     </div>
   </div>
 
+  <!-- TRADE SETUPS -->
+  <div class="section" id="setups-section">
+    <div class="section-header">
+      <span>💼</span>
+      <span class="section-title">Thiết lập giao dịch tham khảo</span>
+    </div>
+    <div class="section-body">
+      <div class="setups-disclaimer">
+        ⚠️ Đây là phân tích tham khảo từ góc nhìn kỹ thuật và cơ bản, KHÔNG phải khuyến nghị đầu tư.
+        Mọi quyết định giao dịch là trách nhiệm của nhà đầu tư.
+        Luôn quản lý rủi ro và chỉ đầu tư số tiền bạn có thể chấp nhận mất.
+      </div>
+      <div class="setups-grid" id="setups-grid"></div>
+      <div class="setups-empty" id="setups-empty" style="display:none;">
+        Hôm nay không có thiết lập giao dịch nào đạt mức tin cậy tối thiểu (5/10).
+        Đứng ngoài thị trường cũng là một chiến lược.
+      </div>
+    </div>
+  </div>
+
   <div class="footer">AIMTS · Tạo lúc <span id="gen-time"></span></div>
 </div>
 
@@ -461,6 +590,7 @@ const NEWS_DATA    = [ /* fill in */ ];
 const NEWS_SENTIMENT = ``;
 const TECHNICAL_SUMMARY = ``;
 const COMBINED_INSIGHTS = ``;
+const TRADE_SETUPS = [ /* fill in */ ];
 const DASHBOARD_DATE = "";
 
 // ═══════════════════════════════════════════════════════════════
@@ -628,6 +758,77 @@ function renderNews() {
   }
 }
 
+function renderSetups() {
+  const section = document.getElementById("setups-section");
+  if (!TRADE_SETUPS || TRADE_SETUPS.length === 0) {
+    document.getElementById("setups-grid").style.display = "none";
+    document.getElementById("setups-empty").style.display = "block";
+    return;
+  }
+  const grid = document.getElementById("setups-grid");
+  const ENTRY_VI = { market: "Lệnh thị trường", limit: "Lệnh giới hạn", breakout: "Mua khi breakout" };
+  const DIR_CSS  = { LONG: "sig-long", SHORT: "sig-short" };
+  const DIR_VI   = { LONG: "MUA", SHORT: "BÁN" };
+  const TYPE_CSS = { SWING: "sig-swing", POSITIONAL: "sig-positional" };
+  const TYPE_VI  = { SWING: "Swing", POSITIONAL: "Positional" };
+
+  TRADE_SETUPS.forEach(s => {
+    const scorePct = s.score * 10;
+    const fillCls = s.score >= 8 ? "score-fill-high" : s.score >= 5 ? "score-fill-medium" : "score-fill-low";
+    const fundHtml = s.fundamentals
+      ? `<div class="reasoning-fund">📰 ${s.fundamentals}</div>`
+      : "";
+    const card = document.createElement("div");
+    card.className = "setup-card";
+    card.innerHTML = `
+      <div class="setup-header">
+        <div class="setup-symbol">${s.symbol}</div>
+        <div class="setup-badges">
+          <span class="sig ${DIR_CSS[s.direction]}">${DIR_VI[s.direction]}</span>
+          <span class="sig ${TYPE_CSS[s.type]}">${TYPE_VI[s.type]}</span>
+        </div>
+        <div class="setup-score">
+          <div class="score-bar"><div class="score-fill ${fillCls}" style="width:${scorePct}%"></div></div>
+          <span class="score-label">${s.score}/10</span>
+        </div>
+      </div>
+      <div class="setup-levels">
+        <div class="level-item level-entry">
+          <span class="level-label">Entry</span>
+          <span class="level-value">${s.entry.toLocaleString("vi-VN")}</span>
+          <span class="level-note">${ENTRY_VI[s.entry_type] || s.entry_type}</span>
+        </div>
+        <div class="level-item level-sl">
+          <span class="level-label">Stop Loss</span>
+          <span class="level-value">${s.sl.toLocaleString("vi-VN")}</span>
+        </div>
+        <div class="level-item level-tp1">
+          <span class="level-label">TP1</span>
+          <span class="level-value">${s.tp1.toLocaleString("vi-VN")}</span>
+        </div>
+        <div class="level-item level-tp2">
+          <span class="level-label">TP2</span>
+          <span class="level-value">${s.tp2.toLocaleString("vi-VN")}</span>
+        </div>
+        <div class="level-item level-rr">
+          <span class="level-label">R:R</span>
+          <span class="level-value">${s.rr}</span>
+        </div>
+      </div>
+      <div class="setup-meta">
+        <span>⏱ ${s.timeframe}</span>
+        <span>💰 ${s.position_pct}% danh mục</span>
+      </div>
+      <div class="setup-reasoning">
+        <div class="reasoning-tech">📊 ${s.technicals}</div>
+        ${fundHtml}
+        <div class="reasoning-text">${s.reasoning}</div>
+      </div>
+      <div class="setup-invalidation">❌ Hủy bỏ nếu: ${s.invalidation}</div>`;
+    grid.appendChild(card);
+  });
+}
+
 function showTopN(n) {
   const total = OHLCV_DATA.length;
   document.querySelectorAll(".chart-card").forEach(card => {
@@ -673,6 +874,7 @@ window.onload = function () {
   renderTable();
   renderCharts();
   renderNews();
+  renderSetups();
   document.getElementById("ai-summary").textContent = TECHNICAL_SUMMARY;
   document.getElementById("combined-insights").textContent = COMBINED_INSIGHTS;
   document.getElementById("gen-time").textContent = new Date().toLocaleString("vi-VN");
