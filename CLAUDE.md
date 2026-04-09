@@ -2,7 +2,7 @@
 **Developer:** Tùng (Đỗ Mạnh Tùng) | **CEO / Project Owner:** Vũ Quang Thụy (ATG)
 **Current version:** v0.4.0-dev (Sprint 4a — News module in progress) | Dashboard milestone done
 **Next:** Sprint 4b — Telegram alerts
-**Last updated:** 2026-04-08
+**Last updated:** 2026-04-09
 
 ---
 
@@ -16,7 +16,7 @@ AIMTS is a Vietnamese stock market AI assistant built on top of the Model Contex
 ```
 scheduler.py fetches EOD at 15:00
   → compute RSI/MACD signals
-  → crawl news (vnstock_news, requires Python 3.11)
+  → crawl news (vnstock_news)
   → user opens Claude Desktop after 15:00
   → Claude synthesizes analysis from DB
   → user approves → send_telegram tool pushes report to Telegram group
@@ -169,20 +169,20 @@ from modules.fetcher import fetch_price_history_data
 
 ```
 vnstock-mcp/
-├── server.py              # FastMCP server, 16 MCP tools, STDIO transport
-├── scheduler.py           # Standalone APScheduler process (4 jobs)
+├── server.py              # FastMCP server, 19 MCP tools, STDIO transport
+├── scheduler.py           # Standalone APScheduler process (5 jobs)
 ├── config.py              # pydantic-settings, loads from .env
 ├── conftest.py            # pytest path fix: sys.path.insert(0, ...) for Windows
-├── watchlist.json         # 18 symbols (see Section 6)
+├── watchlist.json         # 32 symbols (see Section 6)
 ├── holidays.json          # Vietnam public holidays (needs 2027 data update)
-├── requirements.txt       # Public packages
-├── requirements_sprint2.txt # APScheduler + pytz dependencies
-├── requirements-gold.txt  # Gold sponsor packages (vnstock_data, vnstock_pipeline, etc.)
+├── requirements.txt       # All public package dependencies
 ├── cloudflared.yml        # Cloudflare tunnel config
 ├── .env                   # Secrets — NEVER hardcode; no defaults in config.py
 ├── .env.template          # Template for new machines
 ├── prompts/
 │   └── dashboard_prompt.md # Claude Desktop system prompt for HTML dashboard generation
+│                          # Includes Trade Setups section (Senior Trader persona,
+│                          # entry/SL/TP/R:R ratio, conviction score 1-10)
 ├── logs/
 │   └── scheduler.log      # Rotating 5MB×3, English only
 ├── migrations/
@@ -199,17 +199,21 @@ vnstock-mcp/
 │   ├── holiday.py         # is_trading_day() — reads holidays.json
 │   ├── eod_job.py         # run_eod_job() — SINGLE SOURCE OF TRUTH for EOD logic
 │   ├── analyst.py         # RSI(14) + MACD(12,26,9) + 2-layer cache
+│   │                      # compute_signals(force=, persist=):
+│   │                      #   force=True → skip DB cache, recompute (EOD job)
+│   │                      #   persist=False → skip DB upsert (analyze_symbol on-the-fly)
 │   └── news.py            # News crawling via vnstock_news + symbol matching
+│                          # Retention policy: deletes articles > NEWS_RETENTION_DAYS old
 └── tests/
     ├── test_sprint1.py        # 30 tests (Sprint 1 tools)
     ├── test_sprint2.py        # 15 tests (scheduler + watchlist + holiday)
     ├── test_sprint2_v2.py     # 15 tests (EOD job integration)
     ├── test_sprint3.py        # 26 tests (RSI/MACD signal computation)
     ├── test_sprint3_cache.py  # 38 tests (cache behaviour)
-    ├── test_clear_all_cache.py # 9 tests (cache-clearing tools)
     ├── test_retry_warmup.py   # 16 tests (retry logic + warmup job)
     ├── test_config.py         # 31 tests (config loading + format validation)
-    └── test_sprint4_news.py   # 31 tests (news module + MCP tools + config)
+    ├── test_sprint4_news.py   # 38 tests (news module + MCP tools + retention)
+    └── test_signal_fix.py     # 12 tests (force/persist params, stale signal fix)
 ```
 
 **Key design principle:** `eod_job.py` is the single source of truth for EOD fetch logic. Both `scheduler.py` (automated) and `trigger_eod_fetch` MCP tool (manual) call `run_eod_job()` from here. Never duplicate fetch logic.
@@ -241,7 +245,7 @@ vnstock-mcp/
 | Tool | Description |
 |---|---|
 | `get_signals` | Get RSI/MACD signals for a symbol (days=30 default) |
-| `analyze_symbol` | Full analysis: fetch OHLCV → compute → return signals (2-layer cache) |
+| `analyze_symbol` | Full analysis: fetch OHLCV → compute → return signals. On-the-fly uses `persist=False` (no DB pollution) |
 | `clear_analyst_cache` | Clear analyst RAM cache manually |
 | `get_ohlcv` | Get OHLCV data with RAM cache (TTL 1 hour) |
 | `clear_ohlcv_cache` | Clear OHLCV RAM cache (symbol="" clears all) |
@@ -257,12 +261,12 @@ vnstock-mcp/
 
 ## 6. WATCHLIST
 
-Current 18 symbols:
+Current 32 symbols:
 
 ```
-Banking: VCB, BID, CTG, MBB, VPB, ACB, STB, HDB, VIB, MSB, TCB
-Bluechip: VNM, FPT, HPG, VIC, MWG
-Other: TCX, QCG
+Banking: VCB, BID, CTG, MBB, ACB, STB, HDB, VIB, TCB, SHB, SSB, TPB
+Bluechip: FPT, HPG, VIC, MWG, VHM, VJC, GAS, PLX, SAB, MSN, PNJ, POW, BCM, BVH, GVR, SSI
+Other: TCX, QCG, NVL, PDR
 ```
 
 watchlist.json path: `C:\Users\Tung Manh Do\Desktop\ATG\Trading Task\Sprint 1\vnstock-mcp\watchlist.json`
@@ -338,6 +342,7 @@ DB_KEEPALIVE_INTERVAL_MINUTES=30
 NEWS_FETCH_ENABLED=true
 NEWS_CACHE_TTL_MINUTES=120
 NEWS_MAX_ARTICLES_PER_SYMBOL=20
+NEWS_RETENTION_DAYS=30
 ```
 
 Config constraints:
@@ -365,10 +370,12 @@ Two separate in-process RAM caches (both in `server.py` / `analyst.py`):
 - TTL: `OHLCV_CACHE_TTL_SECONDS` (= `OHLCV_CACHE_TTL_MINUTES * 60`)
 - Cleared via `clear_ohlcv_cache(symbol="")` (empty string clears all)
 
-**DB stale-check (in `analyze_symbol`):**
+**DB stale-check (in `compute_signals`):**
 - Checks `ta_signals` table for today's signals before recomputing
 - If today's signals exist → return from DB immediately (no recompute)
-- This handles 99% of `analyze_symbol` calls after EOD job runs
+- `force=True` (used by EOD job) bypasses this check and always recomputes
+- `persist=False` (used by `analyze_symbol` on-the-fly) skips DB upsert to avoid polluting the signals table with incomplete data
+- This prevents the bug where on-the-fly signals cached before 15:00 would block EOD from writing correct signals
 
 ---
 
@@ -379,7 +386,7 @@ Two separate in-process RAM caches (both in `server.py` / `analyst.py`):
 2. Load watchlist from `watchlist.json`
 3. For each symbol: `_fetch_one()` with retry logic
 4. Retry: 3 attempts, backoff 5s → 10s → 20s
-5. After fetch: call `compute_signals()` in `analyst.py`
+5. After fetch: call `compute_signals(force=True)` in `analyst.py` (overwrites stale signals)
 6. Log everything to `fetch_log` table
 
 `force=True` parameter on `trigger_eod_fetch` MCP tool bypasses trading day check.
@@ -394,7 +401,7 @@ Two separate in-process RAM caches (both in `server.py` / `analyst.py`):
 | `vnstock_data` | v3.0.0 | Gold (Bronze+) | Active |
 | `vnstock_ta` | (verify) | Silver+ | Installed, active |
 | `vnstock_pipeline` | v2.0.1 | Gold only | Installed |
-| `vnstock_news` | v2.1.0 | Silver+ | **BLOCKED** until Python 3.11 upgrade |
+| `vnstock_news` | v2.2.0 | Silver+ | Active (Python 3.14) |
 
 **7-layer Unified UI (vnstock_data v3.0.0):**
 ```
@@ -428,13 +435,13 @@ Insights().screener()
 | S2 | Automate it | ✅ Done | v0.2.0 | scheduler.py, APScheduler, watchlist CRUD, 4 tools, holiday.py, eod_job.py |
 | S3 | Make it smart | ✅ Done | v0.3.0 | analyst.py RSI+MACD, 003_signals.sql, 2-layer cache, 4 scheduler jobs |
 | S3.1 | Config + reliability | ✅ Done | v0.3.1 | Configurable TTL + scheduler times, retry logic, warmup job, test_config.py, test_retry_warmup.py |
-| Dashboard | Artifact Dashboard | ✅ Done | — | dashboard_prompt.md, CLAUDE.md, README.md updated, watchlist expanded to 18 |
-| S4a | Make it aware (News) | 🔧 In Progress | — | modules/news.py, 004_news.sql, get_news + search_news tools, scheduler news_crawl job, 31 tests |
+| Dashboard | Artifact Dashboard | ✅ Done | — | dashboard_prompt.md (+ Trade Setups), CLAUDE.md, README.md, watchlist expanded to 32 |
+| S4a | Make it aware (News) | ✅ Done | — | modules/news.py, 004_news.sql, 3 MCP tools, news_crawl job, retention policy, force/persist fix, 38+12 tests |
 | S4b | Make it aware (Telegram) | 📋 Planned | — | modules/alerter.py, send_telegram tool, Telegram bot integration |
 | S5 | Make it solid | 📋 Planned | — | Docker, test coverage >80% all modules |
 | S6 | Make it complete | 📋 Planned | — | 20+ tools, intraday, FX, macro, full README |
 
-**Total tests:** 202 across 9 test files (30+15+15+26+38+9+16+31+31 [Sprint 4a news])
+**Total tests:** 221 across 9 test files (30+15+15+26+38+16+31+38+12)
 
 ### Sprint 3 key technical decisions:
 - RSI(14) and MACD(12,26,9) implemented in pure pandas (not vnstock_ta directly) for reliability
@@ -448,26 +455,37 @@ Insights().screener()
 - `PRICE_CACHE_TTL_SECONDS` declared twice in analyst.py → removed duplicate
 - EOD job not running on 2026-04-03 (scheduler restarted before 15:00) → fixed with misfire_grace_time=3600s
 
+### Sprint 4a key decisions:
+- News retention policy: auto-delete articles older than `NEWS_RETENTION_DAYS` (default 30) before each crawl
+- `force=True` / `persist=False` params added to `compute_signals()` to fix stale signal bug
+- EOD job passes `force=True` → always overwrites; `analyze_symbol` passes `persist=False` → no DB pollution
+- Watchlist expanded from 18 → 32 symbols (added banking, bluechip, other sectors)
+
+### Sprint 4a bugs fixed:
+- Stale signals: `analyze_symbol` on-the-fly signals cached before 15:00 blocked EOD job from writing correct values → fixed with `force=True` in EOD, `persist=False` in on-the-fly
+- News articles accumulating without bound → fixed with retention policy (`NEWS_RETENTION_DAYS`)
+
 ### Dashboard milestone completed:
-- `prompts/dashboard_prompt.md` — system prompt for Claude Desktop to generate self-contained HTML dashboard
+- `prompts/dashboard_prompt.md` — system prompt for HTML dashboard + Trade Setups section (Senior Trader persona, entry/SL/TP/R:R)
 - `CLAUDE.md` — comprehensive project instructions added
 - `README.md` — full setup guide for new developers (English)
-- Watchlist expanded from 16 → 18 symbols (added TCX, QCG)
+- Watchlist expanded from 16 → 32 symbols
 
 ---
 
 ## 14. GIT STATE
 
 ```
-main branch:    v0.3.1 merged + Dashboard milestone (commit adcdf1d)
+main branch:    Sprint 4a merged (commit 69b3a8d)
 develop branch: synced with main
 ```
 
 **Pending:**
 - [ ] Update `holidays.json` with 2027 data (log warning currently active)
 - [x] Upgrade Python to 3.14 (done — vnstock_news + scipy now available)
-- [ ] Run migration 004_news.sql on production DB
+- [x] Run migration 004_news.sql on production DB (done)
 - [x] Add lxml to requirements.txt (done)
+- [ ] Tag v0.4.0 when Sprint 4b (Telegram) is complete
 
 **Branch strategy:**
 - `main` = live, working code. Never edit directly.
@@ -488,8 +506,8 @@ remove: remove: hardcoded API key from config.py
 v0.1.0 → Sprint 1 MVP
 v0.2.0 → Sprint 2 (automation)
 v0.3.0 → Sprint 3 (RSI/MACD)
-v0.3.1 → Sprint 3 config improvements ← current main
-v0.4.0 → Sprint 4 (news + Telegram) ← next
+v0.3.1 → Sprint 3 config improvements
+v0.4.0 → Sprint 4 (news + Telegram) ← current main (S4a done, S4b pending)
 v0.5.0 → Sprint 5 (Docker)
 v1.0.0 → Sprint 6 (complete)
 ```
@@ -498,16 +516,21 @@ v1.0.0 → Sprint 6 (complete)
 
 ## 15. SPRINT 4 PLAN — News + Telegram
 
-### Prerequisites (must do first)
+### Prerequisites
 - [x] Tag v0.3.1 and merge develop → main ✅
-- [ ] Upgrade Python to 3.11 (see Section 3.5)
+- [x] Upgrade Python to 3.14 ✅
 
-### New deliverables
-- `modules/news.py` — vnstock_news integration (requires Python 3.11)
+### Sprint 4a deliverables (DONE)
+- [x] `modules/news.py` — vnstock_news integration + retention policy
+- [x] `migrations/004_news.sql` — news_articles table
+- [x] MCP tools: `get_news`, `search_news`, `trigger_news_crawl`
+- [x] Scheduler: news_crawl job at 15:02 ICT
+- [x] `force=`/`persist=` params on `compute_signals()` — stale signal bug fix
+- [x] `test_sprint4_news.py` (38 tests) + `test_signal_fix.py` (12 tests)
+
+### Sprint 4b deliverables (REMAINING)
 - `modules/alerter.py` — Telegram bot integration
-- New migration: `migrations/004_news.sql`
-- MCP tools: `get_news(symbol, limit)`, `search_news(keywords)`, `send_telegram(message)`
-- Scheduler: add post-EOD news crawl job (~15:02 ICT)
+- MCP tool: `send_telegram(message)`
 
 ### Telegram bot setup
 - Bot token goes in `.env` as `TELEGRAM_BOT_TOKEN`
@@ -568,7 +591,7 @@ Before delivering any code, verify:
 - [ ] All log messages are in English only
 - [ ] File paths use Windows backslash format in user-facing commands
 - [ ] PowerShell commands use `& "full\path\to\python.exe"` syntax
-- [ ] No dependency on `vnstock_news` or `scipy` until Python is upgraded to 3.11
+- [ ] `vnstock_news` and `scipy` imports work correctly (Python 3.14 verified)
 - [ ] `source=` parameter included in all vnstock API calls
 - [ ] Tests use correct monkeypatch paths (module where name is USED, not defined)
 - [ ] New SQL tables have corresponding migration file AND `ALTER TABLE ... OWNER TO vnstock`
@@ -604,4 +627,5 @@ Before delivering any code, verify:
 | `next_run_time` attribute error | APScheduler 4.x removed it | Use scheduler.get_jobs() instead |
 | Tables not writable by app | Postgres created as superuser | `ALTER TABLE x OWNER TO vnstock` in migration |
 | `pip install` hits wrong Python | Using bare pip | Always use full venv path |
-| vnstock_news import fails | scipy < 1.16.0, Python 3.10 | Upgrade Python to 3.11 first |
+| vnstock_news import fails | scipy < 1.16.0, Python 3.10 | **Resolved** — Python upgraded to 3.14 |
+| Stale signals from on-the-fly compute | `analyze_symbol` caches signals before EOD → EOD skips recompute | `force=True` in EOD job, `persist=False` in on-the-fly |
