@@ -1,11 +1,11 @@
 # AI MCP Trading System (AIMTS)
 
-> Automated stock data pipeline for the Vietnamese market — built on MCP (Model Context Protocol), integrated with Vnstock Gold API, PostgreSQL + TimescaleDB, and Claude Desktop.
+> Automated stock data pipeline for the Vietnamese market — built on MCP (Model Context Protocol), integrated with Vnstock Gold API, PostgreSQL, and Claude Desktop.
 
 **Project:** AI MCP Trading System | **Owner:** ATG
 **Developer:** Tùng (Do Manh Tung) | **CEO / Stakeholder:** Vũ Quang Thụy (ATG)
 **Repository:** https://github.com/domtung11/vnstock-mcp (Private)
-**Current version:** v0.3.1 (Sprint 3 + config improvements) | **Status:** Active development
+**Current version:** v0.4.0-dev (Sprint 4a — News module in progress) | **Status:** Active development
 
 ---
 
@@ -35,8 +35,9 @@
 AIMTS automates the full daily research cycle for Vietnamese stock market analysis:
 
 1. **15:00 ICT every trading day** — `scheduler.py` automatically fetches EOD price data for all watchlist symbols, computes RSI and MACD signals, and stores everything in PostgreSQL. Holidays and weekends are skipped automatically.
-2. **After 15:00** — the analyst opens Claude Desktop, runs a prompt, and Claude synthesizes insights from the database into a structured report.
-3. **One command** — the analyst reviews and instructs Claude to push the report to a Telegram group via `send_telegram` MCP tool *(Sprint 4, planned)*.
+2. **15:02 ICT** — the scheduler crawls financial news from cafef, vietstock, and vneconomy, matching articles to watchlist symbols.
+3. **After 15:02** — the analyst opens Claude Desktop, runs a prompt, and Claude synthesizes price data, signals, and news from the database into a structured report.
+4. **One command** — the analyst reviews and instructs Claude to push the report to a Telegram group via `send_telegram` MCP tool *(Sprint 4b, planned)*.
 
 **Result:** ~10 minutes of human intervention per day. Everything else is automated.
 
@@ -51,25 +52,26 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 │   Job 1: 09:00 ICT Mon–Fri  → clear analyst RAM cache          │
 │   Job 2: 14:55 ICT Mon–Fri  → warm-up DB connection            │
 │   Job 3: 15:00 ICT Mon–Fri  → EOD fetch + compute signals      │
-│   Job 4: every 30 min       → DB keepalive ping (SELECT 1)      │
+│   Job 4: 15:02 ICT Mon–Fri  → news crawl (Sprint 4a)           │
+│   Job 5: every 30 min       → DB keepalive ping (SELECT 1)     │
 │                                                                 │
 │   ┌──────────────┐   ┌──────────────┐   ┌──────────────────┐   │
 │   │  Vnstock API │   │ analyst.py   │   │  news crawler    │   │
 │   │  EOD prices  │──▶│ RSI + MACD   │   │  vnstock_news    │   │
-│   │  (Sprint 1)  │   │  (Sprint 3)  │   │  (Sprint 4)      │   │
+│   │  (Sprint 1)  │   │  (Sprint 3)  │   │  (Sprint 4a)     │   │
 │   └──────────────┘   └──────────────┘   └──────────────────┘   │
 │          │                   │                    │             │
-│          └───────────────────┴────────────────────┘            │
+│          └───────────────────┴────────────────────┘             │
 │                              │                                  │
 │                              ▼                                  │
 │                    ┌──────────────────┐                         │
 │                    │   PostgreSQL     │                         │
 │                    │ price · signals  │                         │
-│                    │ logs · scheduler │                         │
+│                    │ news · logs      │                         │
 │                    └──────────────────┘                         │
 └─────────────────────────────────────────────────────────────────┘
                               │
-              ┌───────────────┘  (after 15:00)
+              ┌───────────────┘  (after 15:02)
               ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │                 USER + CLAUDE DESKTOP                           │
@@ -77,9 +79,9 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 │   Analyst ──▶ Claude Desktop ──▶ Reads from PostgreSQL          │
 │                    │                                            │
 │                    ▼                                            │
-│             Synthesized report                                  │
+│             Synthesized report (prices + signals + news)        │
 │                    │                                            │
-│             Analyst reviews ──▶ send_telegram tool (Sprint 4)   │
+│             Analyst reviews ──▶ send_telegram tool (Sprint 4b)  │
 │                                        │                        │
 │                                        ▼                        │
 │                                  Telegram group                 │
@@ -102,7 +104,8 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 | S2 | Automate it | APScheduler EOD job at 15:00 ICT + watchlist CRUD + holiday awareness | ✅ Complete — v0.2.0 |
 | S3 | Make it smart | RSI + MACD signals, OHLCV cache layer, configurable TTL/schedule | ✅ Complete — v0.3.1 |
 | — | Dashboard | Artifact Dashboard system prompt + CLAUDE.md + expanded watchlist | ✅ Complete |
-| S4 | Make it aware | News crawling (vnstock_news) + Telegram alerts | 📋 Planned — requires Python 3.11 upgrade first |
+| S4a | Make it aware (News) | News crawling (vnstock_news) + storage + 3 MCP tools + scheduler job | 🔧 In Progress |
+| S4b | Make it aware (Telegram) | Telegram bot integration + send_telegram tool | 📋 Planned |
 | S5 | Make it solid | Docker deployment, CI-enforced test coverage >80% | 📋 Planned |
 | S6 | Make it complete | 20+ MCP tools, intraday data, FX rates, macro indicators | 📋 Planned |
 
@@ -117,9 +120,10 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 | Stock data (free) | vnstock | v3.5.0 |
 | Stock data (Gold) | vnstock_data | v3.0.0 — Bronze+ tier, mandatory `source=` param |
 | Pipeline (Gold) | vnstock_pipeline | v2.0.1 — Gold tier only |
-| Database | PostgreSQL + TimescaleDB | v18 |
+| News (Gold) | vnstock_news | v2.1.0 — Silver+ tier |
+| Database | PostgreSQL | v18 |
 | Scheduler | APScheduler | 3.x |
-| Language | Python | 3.10.6 (upgrade to 3.11 planned before Sprint 4) |
+| Language | Python | 3.14.4 (upgraded from 3.10.6) |
 | Config management | pydantic-settings | Latest |
 | Testing | pytest + pytest-cov | Latest |
 
@@ -130,15 +134,16 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 ```
 vnstock-mcp/
 │
-├── server.py                  # FastMCP server — 16 MCP tools, STDIO transport
+├── server.py                  # FastMCP server — 19 MCP tools, STDIO transport
 │                              # Hosts OHLCV RAM cache (TTL: OHLCV_CACHE_TTL_MINUTES)
 │
-├── scheduler.py               # Standalone APScheduler process — 4 scheduled jobs:
+├── scheduler.py               # Standalone APScheduler process — 5 scheduled jobs:
 │                              #   cache_clear (09:00 ICT), warmup (14:55),
-│                              #   eod_fetch (15:00), db_keepalive (every 30 min)
+│                              #   eod_fetch (15:00), news_crawl (15:02),
+│                              #   db_keepalive (every 30 min)
 │
 ├── config.py                  # pydantic-settings — all config loaded from .env
-│                              # No convenience properties — callers read settings directly
+│                              # Only property: postgres_dsn (computed connection string)
 │
 ├── conftest.py                # pytest path fix for Windows (sys.path insert)
 │
@@ -149,9 +154,7 @@ vnstock-mcp/
 ├── holidays.json              # Vietnam public holiday calendar (2025–2026)
 │                              # ⚠️ Lunar holidays require manual annual update
 │
-├── requirements.txt           # Public package dependencies
-├── requirements_sprint2.txt   # APScheduler + pytz dependencies
-├── requirements-gold.txt      # Vnstock Gold sponsor package dependencies
+├── requirements.txt           # All public package dependencies
 ├── cloudflared.yml            # Cloudflare tunnel config
 ├── .env.template              # Environment variable template — copy to .env and fill in
 ├── .env                       # ⚠️ NOT committed — contains real secrets
@@ -162,7 +165,8 @@ vnstock-mcp/
 ├── migrations/
 │   ├── 001_init.sql           # price_history + fetch_log tables
 │   ├── 002_scheduler.sql      # scheduler_run table
-│   └── 003_signals.sql        # signals table (RSI + MACD)
+│   ├── 003_signals.sql        # signals table (RSI + MACD)
+│   └── 004_news.sql           # news_articles table (Sprint 4a)
 │
 ├── modules/
 │   ├── __init__.py
@@ -183,9 +187,13 @@ vnstock-mcp/
 │   │                          # Retry logic: up to 3 attempts per symbol,
 │   │                          # backoff: 5s → 10s → 20s
 │   │
-│   └── analyst.py             # RSI + MACD computation and DB storage
-│                              # 2-layer RAM cache for price data (TTL: PRICE_CACHE_TTL_MINUTES)
-│                              # PRICE_CACHE_TTL_SECONDS = price_cache_ttl_minutes * 60
+│   ├── analyst.py             # RSI + MACD computation and DB storage
+│   │                          # 2-layer RAM cache for price data (TTL: PRICE_CACHE_TTL_MINUTES)
+│   │                          # PRICE_CACHE_TTL_SECONDS = price_cache_ttl_minutes * 60
+│   │
+│   └── news.py                # News crawling via vnstock_news (Sprint 4a)
+│                              # Crawls cafef, vietstock, vneconomy
+│                              # Symbol matching via SYMBOL_ALIASES + regex
 │
 └── tests/
     ├── test_sprint1.py        # Core MCP tools (Sprint 1)
@@ -195,10 +203,11 @@ vnstock-mcp/
     ├── test_sprint3_cache.py  # OHLCV + analyst cache behaviour
     ├── test_clear_all_cache.py# Cache-clearing tools
     ├── test_retry_warmup.py   # Retry backoff + warmup job logic
-    └── test_config.py         # Config loading and format validation (37 tests)
+    ├── test_config.py         # Config loading and format validation (37 tests)
+    └── test_sprint4_news.py   # News crawling + MCP tools (Sprint 4a, 31 tests)
 ```
 
-**Key design principle:** `eod_job.py` is the single source of truth for EOD fetch logic. Both `scheduler.py` (automated 15:00 job) and the `trigger_eod_fetch` MCP tool (manual trigger) call `run_eod_job()` — no duplicated logic.
+**Key design principle:** `eod_job.py` is the single source of truth for EOD fetch logic. Both `scheduler.py` (automated 15:00 job) and the `trigger_eod_fetch` MCP tool (manual trigger) call `run_eod_job()` — no duplicated logic. Similarly, `news.py`'s `run_news_crawl()` is the single source of truth for news crawling.
 
 **RAM cache architecture (3 layers):**
 - `server.py` — OHLCV cache keyed by `{SYMBOL}_{days}`, TTL = `OHLCV_CACHE_TTL_MINUTES`
@@ -211,7 +220,7 @@ vnstock-mcp/
 
 ## 6. MCP Tools Reference
 
-All 16 tools are accessible from Claude Desktop after server setup.
+All 19 tools are accessible from Claude Desktop after server setup.
 
 ### Sprint 1 — Core Data Tools (7 tools)
 
@@ -244,20 +253,31 @@ All 16 tools are accessible from Claude Desktop after server setup.
 | `clear_ohlcv_cache(symbol)` | Clear OHLCV RAM cache — optionally per-symbol, or all entries if symbol is empty |
 | `clear_analyst_cache()` | Clear analyst price RAM cache — forces fresh DB read on next `analyze_symbol` call |
 
+### Sprint 4a — News Tools (3 tools)
+
+| Tool | Description |
+|------|-------------|
+| `trigger_news_crawl()` | Manually trigger news crawler (crawls cafef, vietstock, vneconomy) |
+| `get_news(symbol, days)` | Get news articles for a symbol from last N days (default: 7 days) |
+| `search_news(keywords, limit)` | Search news by keyword in title/summary (default: limit=10) |
+
 ---
 
 ## 7. Database Schema
 
-### `price_history` *(TimescaleDB hypertable)*
+### `price_history`
 Stores daily OHLCV data for all tracked symbols.
 
 | Column | Type | Notes |
 |--------|------|-------|
-| `symbol` | VARCHAR(10) | Stock ticker |
-| `time` | TIMESTAMPTZ | Trading date (TimescaleDB partition key) |
-| `open` / `high` / `low` / `close` | NUMERIC(15,2) | Price in thousands VND |
+| `symbol` | TEXT | Stock ticker |
+| `time` | TIMESTAMPTZ | Trading date (part of composite PK) |
+| `open` / `high` / `low` / `close` | DOUBLE PRECISION | Price in VND |
 | `volume` | BIGINT | |
-| `source` | VARCHAR(20) | Data provider: `VCI`, `KBS`, `VND`… |
+| `source` | TEXT | Data provider: `VCI`, `KBS`, `VND`… |
+| `created_at` | TIMESTAMPTZ | Row insertion timestamp |
+
+Primary key: `(symbol, time)`
 
 ### `signals` *(Sprint 3)*
 Stores computed RSI and MACD values with signal labels.
@@ -271,11 +291,31 @@ Stores computed RSI and MACD values with signal labels.
 | `signal_label` | VARCHAR(20) | `OVERBOUGHT`, `OVERSOLD`, `NEUTRAL`, `BULLISH_CROSS`, `BEARISH_CROSS` |
 | `computed_at` | TIMESTAMPTZ | |
 
+Unique constraint: `(symbol, signal_date, indicator)`
+
+### `news_articles` *(Sprint 4a)*
+Stores crawled news articles matched to watchlist symbols.
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `symbol` | VARCHAR(10) | Matched stock ticker (nullable — general market news) |
+| `title` | TEXT | Article headline |
+| `source_site` | VARCHAR(50) | `cafef`, `vietstock`, `vneconomy` |
+| `url` | TEXT | Article URL (unique constraint) |
+| `published_at` | TIMESTAMPTZ | Original publication time |
+| `fetched_at` | TIMESTAMPTZ | When the crawler retrieved it |
+| `summary` | TEXT | Article summary/excerpt |
+| `content` | TEXT | Full article body |
+| `category` | VARCHAR(100) | Article category |
+| `author` | VARCHAR(200) | Article author |
+
+Unique constraint: `(url)`
+
 ### `fetch_log`
-Every fetch attempt logged here — symbol, data type, status (`success`/`failed`), row count, error message.
+Every fetch attempt logged here — symbol, data type, status (`success`/`error`), row count, error message, duration_ms.
 
 ### `scheduler_run`
-Every scheduler execution recorded — timestamp (ICT), triggered_by, symbols total/success/failed, duration_ms, status.
+Every scheduler execution recorded — timestamp (ICT), triggered_by (`scheduler`/`manual`), symbols total/success/failed, duration_ms, status (`success`/`partial`/`failed`/`skipped`).
 
 ---
 
@@ -283,8 +323,8 @@ Every scheduler execution recorded — timestamp (ICT), triggered_by, symbols to
 
 Before setup, ensure you have:
 
-- **Python 3.10.6** installed and on PATH
-- **PostgreSQL v18** with **TimescaleDB extension** installed and running locally
+- **Python 3.14** (or 3.11+) installed and on PATH
+- **PostgreSQL v18** installed and running locally
 - **Claude Desktop** installed — [download here](https://claude.ai/download)
 - **Vnstock Gold API key** — provided by project stakeholder (Vũ Quang Thụy)
 - **Git** installed
@@ -364,6 +404,7 @@ Run all migrations in order:
 psql -U postgres -d vnstock_mcp -f migrations/001_init.sql
 psql -U postgres -d vnstock_mcp -f migrations/002_scheduler.sql
 psql -U postgres -d vnstock_mcp -f migrations/003_signals.sql
+psql -U postgres -d vnstock_mcp -f migrations/004_news.sql
 ```
 
 Grant table ownership to the `vnstock` user:
@@ -373,6 +414,7 @@ ALTER TABLE price_history OWNER TO vnstock;
 ALTER TABLE fetch_log OWNER TO vnstock;
 ALTER TABLE scheduler_run OWNER TO vnstock;
 ALTER TABLE signals OWNER TO vnstock;
+ALTER TABLE news_articles OWNER TO vnstock;
 ```
 
 > ⚠️ Each migration file must include `ALTER TABLE ... OWNER TO vnstock`. If adding future migrations, follow this pattern.
@@ -416,18 +458,26 @@ If it returns a response (even "no data yet") without errors, the MCP connection
 
 ## 10. Configuration Reference
 
-All configuration is loaded from `.env` via `config.py` (pydantic-settings). There are no hardcoded values and no convenience properties — callers read directly from the settings object.
+All configuration is loaded from `.env` via `config.py` (pydantic-settings). There are no hardcoded values. The only `@property` is `postgres_dsn` (computed connection string) — do not add more properties.
 
 ```env
 # ── Vnstock Gold API ──────────────────────────────────────────────────────────
 VNSTOCK_API_KEY=your_gold_api_key_here
 
 # ── PostgreSQL ────────────────────────────────────────────────────────────────
-DB_HOST=localhost
-DB_PORT=5432
-DB_NAME=vnstock_mcp
-DB_USER=vnstock
-DB_PASSWORD=your_db_password_here
+POSTGRES_HOST=localhost
+POSTGRES_PORT=5432
+POSTGRES_DB=vnstock_mcp
+POSTGRES_USER=vnstock
+POSTGRES_PASSWORD=your_db_password_here
+
+# ── MCP Server (not used in STDIO mode, but declared in config.py) ───────────
+MCP_HOST=0.0.0.0
+MCP_PORT=8000
+
+# ── App ───────────────────────────────────────────────────────────────────────
+DEFAULT_SOURCE=VCI
+LOG_LEVEL=INFO
 
 # ── Cache TTL (in minutes) ────────────────────────────────────────────────────
 # OHLCV RAM cache in server.py (get_ohlcv tool)
@@ -442,6 +492,11 @@ SCHEDULER_CACHE_CLEAR_TIME=09:00
 
 # ── DB keepalive job (set to 0 to disable) ───────────────────────────────────
 DB_KEEPALIVE_INTERVAL_MINUTES=30
+
+# ── News module (Sprint 4a) ──────────────────────────────────────────────────
+NEWS_FETCH_ENABLED=true
+NEWS_CACHE_TTL_MINUTES=120
+NEWS_MAX_ARTICLES_PER_SYMBOL=20
 ```
 
 **How values are read in code:**
@@ -453,6 +508,9 @@ PRICE_CACHE_TTL_SECONDS = get_settings().price_cache_ttl_minutes * 60
 
 # Scheduler time parsing — done inline
 hour, minute = int(settings.scheduler_eod_time.split(":")[0]), int(settings.scheduler_eod_time.split(":")[1])
+
+# DB connection string — the only @property in config.py
+dsn = get_settings().postgres_dsn
 ```
 
 ---
@@ -475,13 +533,14 @@ Open a dedicated PowerShell terminal and keep it running:
 & "C:\Users\<YourUsername>\.venv\Scripts\python.exe" "C:\path\to\vnstock-mcp\scheduler.py"
 ```
 
-The scheduler runs **4 jobs**:
+The scheduler runs **5 jobs**:
 
 | Job | Schedule | Action |
 |-----|----------|--------|
 | `cache_clear` | 09:00 ICT, Mon–Fri | Clears analyst RSI/MACD RAM cache (stale from prior day) |
 | `warmup` | 14:55 ICT, Mon–Fri | Pre-warms DB connection 5 minutes before EOD fetch |
 | `eod_fetch` | 15:00 ICT, Mon–Fri | Fetches OHLCV for all watchlist symbols → upserts to DB → computes RSI/MACD → logs to `scheduler_run` |
+| `news_crawl` | 15:02 ICT, Mon–Fri | Crawls financial news from cafef, vietstock, vneconomy → matches to watchlist symbols → upserts to `news_articles` |
 | `db_keepalive` | Every 30 min, daily | Runs `SELECT 1` via `ping_db()` to keep TCP connection alive |
 
 The scheduler skips Vietnamese public holidays automatically (from `holidays.json`). It also retries failed symbol fetches up to **3 times** with exponential backoff (5s → 10s → 20s).
@@ -518,12 +577,18 @@ Remove MSB from my watchlist
                → upserts to price_history + signals tables
                → logs run to scheduler_run
 
-After 15:00 → Open Claude Desktop
+15:02 ICT  → scheduler fires news crawl
+               → crawls cafef, vietstock, vneconomy
+               → matches articles to watchlist symbols
+               → upserts to news_articles table
+
+After 15:02 → Open Claude Desktop
               → Run:
                 "Analyze all symbols in my watchlist and give me a summary report"
-              → Claude reads from PostgreSQL, synthesizes insights
+              → Claude reads prices, signals, and news from PostgreSQL
+              → Synthesizes insights into structured report
               → Review the report
-              → [Sprint 4] Instruct Claude to push report to Telegram
+              → [Sprint 4b] Instruct Claude to push report to Telegram
 ```
 
 ### Example Claude Desktop prompts
@@ -537,6 +602,9 @@ Query the signals table for any overbought stocks today
 Trigger EOD fetch manually
 Get scheduler status
 Clear all OHLCV cache
+Get the latest news for VCB
+Search news for "lãi suất"
+Trigger news crawl
 ```
 
 ---
@@ -555,18 +623,19 @@ Run with coverage report:
 & "C:\Users\<YourUsername>\.venv\Scripts\python.exe" -m pytest tests/ --cov=. --cov-report=term-missing
 ```
 
-**Current test status:** 180 tests | Coverage: >80%
+**Current test status:** 202 tests across 9 test files | Coverage: >80%
 
 | Test file | Coverage area |
 |-----------|---------------|
-| `test_sprint1.py` | Core MCP tools, fetcher, storage |
-| `test_sprint2.py` | Scheduler, watchlist, holiday logic |
-| `test_sprint2_v2.py` | EOD job integration |
-| `test_sprint3.py` | RSI/MACD computation, signals DB |
-| `test_sprint3_cache.py` | OHLCV cache and analyst cache behaviour |
-| `test_clear_all_cache.py` | Cache-clearing tool logic |
-| `test_retry_warmup.py` | Retry backoff (3×) and warmup job logic |
-| `test_config.py` | Config loading, HH:MM format, TTL conversion (37 tests) |
+| `test_sprint1.py` | Core MCP tools, fetcher, storage (30 tests) |
+| `test_sprint2.py` | Scheduler, watchlist, holiday logic (15 tests) |
+| `test_sprint2_v2.py` | EOD job integration (15 tests) |
+| `test_sprint3.py` | RSI/MACD computation, signals DB (26 tests) |
+| `test_sprint3_cache.py` | OHLCV cache and analyst cache behaviour (38 tests) |
+| `test_clear_all_cache.py` | Cache-clearing tool logic (9 tests) |
+| `test_retry_warmup.py` | Retry backoff (3x) and warmup job logic (16 tests) |
+| `test_config.py` | Config loading, HH:MM format, TTL conversion (31 tests) |
+| `test_sprint4_news.py` | News crawling, symbol matching, MCP tools (31 tests) |
 
 **Monkeypatching rule:** Always patch at the module where the name is **used**, not where it is defined. This is the most common source of test failures on this project.
 
@@ -591,14 +660,13 @@ Run with coverage report:
 
 | Constraint | Detail |
 |-----------|--------|
-| **Python 3.10.6** | `vnstock_news` requires `scipy >= 1.16.0` which needs Python ≥ 3.11. Do not import `vnstock_news` until Python is upgraded. Upgrade is planned before Sprint 4. |
 | **stdout is sacred** | Any `print()` to stdout corrupts the MCP JSON stream. All logging must use Python `logging` module (writes to stderr only). Third-party libraries that print to stdout (e.g. `register_user()`) must have stdout temporarily redirected to stderr before the call. |
 | **English-only logs** | Windows CP1252 encoding crashes on Vietnamese characters in log output when running via STDIO transport. All `logger.*()` calls must use English text only. |
 | **`source=` is mandatory** | All `vnstock_data` calls must include the `source=` parameter — enforced since `vnstock_data v2.1.0`. Code without it raises `NotSupportedError`. |
 | **TCBS screener is broken** | Do not use the TCBS screener. Use `Insights().screener()` (VCI source) instead. |
 | **Config file encoding** | `claude_desktop_config.json` must be UTF-8 **without BOM**. PowerShell `Out-File` adds a BOM → JSON parse error. Always use Notepad or `[System.IO.File]::WriteAllText()` with explicit UTF-8. |
-| **No convenience properties in `config.py`** | All convenience properties have been removed. Code reads settings directly (e.g. `get_settings().ohlcv_cache_ttl_minutes * 60`). Do not re-add properties. |
-| **`holidays.json` requires annual update** | Gregorian public holidays are pre-filled. Lunar calendar holidays (e.g. Tết) must be added manually each year. The current file covers 2025–2026. Add 2027 data before the year starts. |
+| **Only one `@property` in `config.py`** | `postgres_dsn` is the only computed property. All other values are read directly (e.g. `get_settings().ohlcv_cache_ttl_minutes * 60`). Do not add more properties. |
+| **`holidays.json` requires annual update** | Gregorian public holidays are pre-filled. Lunar calendar holidays (e.g. Tet) must be added manually each year. The current file covers 2025–2026. Add 2027 data before the year starts. |
 | **`scheduler.py` and `server.py` are fully independent processes** | They share only PostgreSQL and `watchlist.json`. They do not share RAM, cache state, or any in-process objects. Claude Desktop cannot trigger or control `scheduler.py`. |
 
 ---
@@ -661,10 +729,10 @@ remove: remove: deprecated TCBS screener call
 | `v0.2.0` | Sprint 2 — Scheduler + automation | ✅ Tagged |
 | `v0.3.0` | Sprint 3 — RSI + MACD signals | ✅ Tagged |
 | `v0.3.1` | Sprint 3 — Unified config + DB keepalive + test_config.py | ✅ Tagged on `main` |
-| `v0.4.0` | Sprint 4 — News + Telegram | 📋 Planned |
+| `v0.4.0` | Sprint 4 — News + Telegram | 🔧 In Progress (S4a news done, S4b Telegram planned) |
 | `v0.5.0` | Sprint 5 — Docker + full CI coverage | 📋 Planned |
 | `v1.0.0` | Sprint 6 — Full product | 📋 Planned |
 
 ---
 
-*Last updated: 2026-04-08 | v0.3.1 complete — Dashboard milestone done*
+*Last updated: 2026-04-09 | v0.4.0-dev — Sprint 4a news module in progress*
