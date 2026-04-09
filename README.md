@@ -34,7 +34,7 @@
 
 AIMTS automates the full daily research cycle for Vietnamese stock market analysis:
 
-1. **15:00 ICT every trading day** — `scheduler.py` automatically fetches EOD price data for all watchlist symbols, computes RSI and MACD signals, and stores everything in PostgreSQL. Holidays and weekends are skipped automatically.
+1. **15:00 ICT every trading day** — `scheduler.py` automatically fetches EOD price data for all 32 watchlist symbols, computes RSI and MACD signals (with `force=True` to overwrite any stale on-the-fly signals), and stores everything in PostgreSQL. Holidays and weekends are skipped automatically.
 2. **15:02 ICT** — the scheduler crawls financial news from cafef, vietstock, and vneconomy, matching articles to watchlist symbols.
 3. **After 15:02** — the analyst opens Claude Desktop, runs a prompt, and Claude synthesizes price data, signals, and news from the database into a structured report.
 4. **One command** — the analyst reviews and instructs Claude to push the report to a Telegram group via `send_telegram` MCP tool *(Sprint 4b, planned)*.
@@ -147,9 +147,7 @@ vnstock-mcp/
 │
 ├── conftest.py                # pytest path fix for Windows (sys.path insert)
 │
-├── watchlist.json             # 18 tracked symbols: VCB, VNM, FPT, HPG, VIC, TCB,
-│                              # MWG, BID, CTG, MBB, VPB, ACB, STB, HDB, VIB, MSB,
-│                              # TCX, QCG
+├── watchlist.json             # 32 tracked symbols (see Section 11 for full list)
 │
 ├── holidays.json              # Vietnam public holiday calendar (2025–2026)
 │                              # ⚠️ Lunar holidays require manual annual update
@@ -161,6 +159,8 @@ vnstock-mcp/
 │
 ├── prompts/
 │   └── dashboard_prompt.md    # Claude Desktop system prompt for HTML dashboard generation
+│                              # Includes Trade Setups section (Senior Trader persona,
+│                              # entry/SL/TP/R:R ratio, conviction score 1-10)
 │
 ├── migrations/
 │   ├── 001_init.sql           # price_history + fetch_log tables
@@ -188,12 +188,15 @@ vnstock-mcp/
 │   │                          # backoff: 5s → 10s → 20s
 │   │
 │   ├── analyst.py             # RSI + MACD computation and DB storage
+│   │                          # compute_signals(force=, persist=) params:
+│   │                          #   force=True → skip DB cache, always recompute (used by EOD job)
+│   │                          #   persist=False → skip DB upsert (used by analyze_symbol on-the-fly)
 │   │                          # 2-layer RAM cache for price data (TTL: PRICE_CACHE_TTL_MINUTES)
-│   │                          # PRICE_CACHE_TTL_SECONDS = price_cache_ttl_minutes * 60
 │   │
 │   └── news.py                # News crawling via vnstock_news (Sprint 4a)
 │                              # Crawls cafef, vietstock, vneconomy
 │                              # Symbol matching via SYMBOL_ALIASES + regex
+│                              # Retention policy: deletes articles > NEWS_RETENTION_DAYS old
 │
 └── tests/
     ├── test_sprint1.py        # Core MCP tools (Sprint 1)
@@ -201,10 +204,10 @@ vnstock-mcp/
     ├── test_sprint2_v2.py     # EOD job integration
     ├── test_sprint3.py        # RSI/MACD signals computation
     ├── test_sprint3_cache.py  # OHLCV + analyst cache behaviour
-    ├── test_clear_all_cache.py# Cache-clearing tools
     ├── test_retry_warmup.py   # Retry backoff + warmup job logic
-    ├── test_config.py         # Config loading and format validation (37 tests)
-    └── test_sprint4_news.py   # News crawling + MCP tools (Sprint 4a, 31 tests)
+    ├── test_config.py         # Config loading and format validation
+    ├── test_sprint4_news.py   # News crawling + MCP tools + retention policy (Sprint 4a)
+    └── test_signal_fix.py     # force/persist params in compute_signals() (bug fix coverage)
 ```
 
 **Key design principle:** `eod_job.py` is the single source of truth for EOD fetch logic. Both `scheduler.py` (automated 15:00 job) and the `trigger_eod_fetch` MCP tool (manual trigger) call `run_eod_job()` — no duplicated logic. Similarly, `news.py`'s `run_news_crawl()` is the single source of truth for news crawling.
@@ -249,7 +252,7 @@ All 19 tools are accessible from Claude Desktop after server setup.
 |------|-------------|
 | `get_ohlcv(symbol, days)` | OHLCV price data for last N days, served from RAM cache (TTL 1h) or DB |
 | `get_signals(symbol, days)` | RSI + MACD signals from the `signals` table for last N days |
-| `analyze_symbol(symbol)` | Full snapshot: latest price + RSI + MACD. Computes on-the-fly if no signals in DB |
+| `analyze_symbol(symbol)` | Full snapshot: latest price + RSI + MACD. Computes on-the-fly with `persist=False` if no signals in DB (no DB pollution) |
 | `clear_ohlcv_cache(symbol)` | Clear OHLCV RAM cache — optionally per-symbol, or all entries if symbol is empty |
 | `clear_analyst_cache()` | Clear analyst price RAM cache — forces fresh DB read on next `analyze_symbol` call |
 
@@ -497,6 +500,7 @@ DB_KEEPALIVE_INTERVAL_MINUTES=30
 NEWS_FETCH_ENABLED=true
 NEWS_CACHE_TTL_MINUTES=120
 NEWS_MAX_ARTICLES_PER_SYMBOL=20
+NEWS_RETENTION_DAYS=30
 ```
 
 **How values are read in code:**
@@ -553,7 +557,11 @@ Get scheduler status
 
 ### Watchlist Management
 
-Current watchlist (18 symbols): `VCB, VNM, FPT, HPG, VIC, TCB, MWG, BID, CTG, MBB, VPB, ACB, STB, HDB, VIB, MSB, TCX, QCG`
+Current watchlist (32 symbols):
+
+**Banking:** `VCB, BID, CTG, MBB, ACB, STB, HDB, VIB, TCB, SHB, SSB, TPB`
+**Bluechip:** `FPT, HPG, VIC, MWG, VHM, VJC, GAS, PLX, SAB, MSN, PNJ, POW, BCM, BVH, GVR, SSI`
+**Other:** `TCX, QCG, NVL, PDR`
 
 Manage via Claude Desktop:
 
@@ -572,7 +580,7 @@ Remove MSB from my watchlist
 14:55 ICT  → scheduler warms up DB connection
 
 15:00 ICT  → scheduler fires EOD fetch
-               → fetches OHLCV for 18 symbols (~3–10 seconds)
+               → fetches OHLCV for 32 symbols (~5–15 seconds)
                → computes RSI + MACD for each symbol
                → upserts to price_history + signals tables
                → logs run to scheduler_run
@@ -623,7 +631,7 @@ Run with coverage report:
 & "C:\Users\<YourUsername>\.venv\Scripts\python.exe" -m pytest tests/ --cov=. --cov-report=term-missing
 ```
 
-**Current test status:** 202 tests across 9 test files | Coverage: >80%
+**Current test status:** 221 tests across 9 test files | Coverage: >80%
 
 | Test file | Coverage area |
 |-----------|---------------|
@@ -632,10 +640,10 @@ Run with coverage report:
 | `test_sprint2_v2.py` | EOD job integration (15 tests) |
 | `test_sprint3.py` | RSI/MACD computation, signals DB (26 tests) |
 | `test_sprint3_cache.py` | OHLCV cache and analyst cache behaviour (38 tests) |
-| `test_clear_all_cache.py` | Cache-clearing tool logic (9 tests) |
 | `test_retry_warmup.py` | Retry backoff (3x) and warmup job logic (16 tests) |
 | `test_config.py` | Config loading, HH:MM format, TTL conversion (31 tests) |
-| `test_sprint4_news.py` | News crawling, symbol matching, MCP tools (31 tests) |
+| `test_sprint4_news.py` | News crawling, symbol matching, MCP tools, retention policy (38 tests) |
+| `test_signal_fix.py` | force/persist params, stale signal overwrite, EOD integration (12 tests) |
 
 **Monkeypatching rule:** Always patch at the module where the name is **used**, not where it is defined. This is the most common source of test failures on this project.
 
