@@ -1,7 +1,6 @@
 {
   "symbols": [
     "VCB",
-    "VNM",
     "FPT",
     "HPG",
     "VIC",
@@ -10,15 +9,30 @@
     "BID",
     "CTG",
     "MBB",
-    "VPB",
     "ACB",
     "STB",
     "HDB",
     "VIB",
-    "MSB",
     "TCX",
-    "QCG"
+    "QCG",
+    "BCM",
+    "BVH",
+    "GAS",
+    "GVR",
+    "MSN",
+    "NVL",
+    "PDR",
+    "PLX",
+    "PNJ",
+    "POW",
+    "SAB",
+    "SHB",
+    "SSB",
+    "SSI",
+    "TPB",
+    "VHM",
+    "VJC"
   ],
   "source": "VCI",
-  "updated_at": "2026-04-07T16:38:21.638055"
+  "updated_at": "2026-04-09T11:09:11.730417"
 }

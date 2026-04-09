@@ -407,3 +407,84 @@ class TestNewsConfigDefaults:
     def test_news_max_articles_per_symbol_default(self):
         from config import get_settings
         assert get_settings().news_max_articles_per_symbol == 20
+
+    def test_news_retention_days_default(self):
+        from config import get_settings
+        assert get_settings().news_retention_days == 30
+
+
+# ── Retention cleanup ───────────────────────────────────────────────────────
+
+class TestRetentionCleanup:
+
+    def test_articles_deleted_in_result(self, monkeypatch):
+        mock_settings = MagicMock()
+        mock_settings.news_fetch_enabled = True
+        mock_settings.news_max_articles_per_symbol = 5
+        mock_settings.news_retention_days = 30
+        monkeypatch.setattr("modules.news.settings", mock_settings)
+        monkeypatch.setattr("modules.news.get_symbols", lambda: ["VCB"])
+        monkeypatch.setattr("modules.news._delete_old_articles", lambda days: 3)
+        monkeypatch.setattr("modules.news._crawl_site",
+                            lambda s, limit, symbols: {"articles_fetched": 1,
+                                                       "articles_matched": 0, "errors": []})
+
+        from modules.news import run_news_crawl
+        result = run_news_crawl(sites=["cafef"])
+        assert result["articles_deleted"] == 3
+
+    def test_retention_days_passed_from_config(self, monkeypatch):
+        captured = {}
+        mock_settings = MagicMock()
+        mock_settings.news_fetch_enabled = True
+        mock_settings.news_max_articles_per_symbol = 5
+        mock_settings.news_retention_days = 45
+        monkeypatch.setattr("modules.news.settings", mock_settings)
+        monkeypatch.setattr("modules.news.get_symbols", lambda: [])
+        monkeypatch.setattr("modules.news._crawl_site",
+                            lambda s, limit, symbols: {"articles_fetched": 0,
+                                                       "articles_matched": 0, "errors": []})
+
+        def mock_delete(days):
+            captured["days"] = days
+            return 0
+        monkeypatch.setattr("modules.news._delete_old_articles", mock_delete)
+
+        from modules.news import run_news_crawl
+        run_news_crawl(sites=["cafef"])
+        assert captured["days"] == 45
+
+    def test_cleanup_failure_does_not_block_crawl(self, monkeypatch):
+        mock_settings = MagicMock()
+        mock_settings.news_fetch_enabled = True
+        mock_settings.news_max_articles_per_symbol = 5
+        mock_settings.news_retention_days = 30
+        monkeypatch.setattr("modules.news.settings", mock_settings)
+        monkeypatch.setattr("modules.news.get_symbols", lambda: ["VCB"])
+        monkeypatch.setattr("modules.news._delete_old_articles",
+                            MagicMock(side_effect=Exception("DB down")))
+        monkeypatch.setattr("modules.news._crawl_site",
+                            lambda s, limit, symbols: {"articles_fetched": 2,
+                                                       "articles_matched": 1, "errors": []})
+
+        from modules.news import run_news_crawl
+        result = run_news_crawl(sites=["cafef"])
+        assert result["status"] == "success"
+        assert result["articles_fetched"] == 2
+        assert result["articles_deleted"] == 0
+
+    def test_cleanup_not_called_when_disabled(self, monkeypatch):
+        called = {"cleanup": False}
+        mock_settings = MagicMock()
+        mock_settings.news_fetch_enabled = False
+        monkeypatch.setattr("modules.news.settings", mock_settings)
+
+        def mock_delete(days):
+            called["cleanup"] = True
+            return 0
+        monkeypatch.setattr("modules.news._delete_old_articles", mock_delete)
+
+        from modules.news import run_news_crawl
+        result = run_news_crawl()
+        assert result["status"] == "disabled"
+        assert called["cleanup"] is False

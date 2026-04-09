@@ -312,7 +312,7 @@ class TestAnalyzeSymbolTool:
         monkeypatch.setattr(server, "get_latest_signals", lambda sym, days=7: [])
         monkeypatch.setattr(
             server, "compute_signals",
-            lambda sym: {
+            lambda sym, **kwargs: {
                 "rsi_value": 55.0, "rsi_label": "NEUTRAL",
                 "macd_value": 0.05, "macd_label": "NEUTRAL",
                 "signal_date": "2025-04-01",
@@ -328,7 +328,7 @@ class TestAnalyzeSymbolTool:
 
         monkeypatch.setattr(server, "get_latest_price", lambda sym: {})
         monkeypatch.setattr(server, "get_latest_signals", lambda sym, days=7: [])
-        monkeypatch.setattr(server, "compute_signals", lambda sym: {"error": "no data"})
+        monkeypatch.setattr(server, "compute_signals", lambda sym, **kwargs: {"error": "no data"})
 
         result = json.loads(server.analyze_symbol("UNKNOWN"))
         assert "symbol" in result

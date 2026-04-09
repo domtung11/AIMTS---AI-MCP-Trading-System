@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     news_fetch_enabled: bool = True
     news_cache_ttl_minutes: int = 120
     news_max_articles_per_symbol: int = 20
+    news_retention_days: int = 30
 
     # -- Convenience properties -----------------------------------------------
 

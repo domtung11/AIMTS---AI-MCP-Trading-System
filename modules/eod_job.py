@@ -134,7 +134,7 @@ def run_eod_job(triggered_by: str = "scheduler", force: bool = False) -> dict:
             from modules.analyst import compute_signals
             for symbol in success_list:
                 try:
-                    sig = compute_signals(symbol)
+                    sig = compute_signals(symbol, force=True)
                     signal_results[symbol] = sig
                     logger.info(
                         f"Signals OK: {symbol} — {sig.get('summary', 'computed')}"

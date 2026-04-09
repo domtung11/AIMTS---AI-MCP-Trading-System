@@ -60,6 +60,22 @@ def _match_symbol(title: str, symbols: list[str]) -> str | None:
     return None
 
 
+def _delete_old_articles(retention_days: int) -> int:
+    """Delete news articles older than retention_days. Returns count deleted."""
+    sql = "DELETE FROM news_articles WHERE fetched_at < NOW() - INTERVAL '%s days'"
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql, (retention_days,))
+                deleted = cur.rowcount
+            conn.commit()
+        logger.info(f"Retention cleanup: deleted {deleted} articles older than {retention_days} days")
+        return deleted
+    except Exception as exc:
+        logger.error(f"Retention cleanup failed: {exc}")
+        raise
+
+
 def _upsert_news_article(
     conn,
     title: str,
@@ -188,6 +204,13 @@ def run_news_crawl(
         logger.info("News fetch disabled via config")
         return {"status": "disabled", "articles_fetched": 0, "articles_matched": 0}
 
+    # Retention cleanup — delete old articles before crawling
+    retention_days = settings.news_retention_days
+    try:
+        deleted = _delete_old_articles(retention_days)
+    except Exception:
+        deleted = 0
+
     start = time.time()
     symbols = symbols or get_symbols()
     sites = sites or DEFAULT_NEWS_SITES
@@ -219,6 +242,7 @@ def run_news_crawl(
     return {
         "status": status,
         "triggered_by": triggered_by,
+        "articles_deleted": deleted,
         "articles_fetched": total_fetched,
         "articles_matched": total_matched,
         "sites_crawled": sites,

@@ -438,7 +438,7 @@ def analyze_symbol(symbol: str) -> str:
     if not signal_map:
         logger.info(f"No signals in DB for {symbol} — computing on-the-fly")
         try:
-            fresh = compute_signals(symbol)
+            fresh = compute_signals(symbol, persist=False)
             signal_map["RSI"] = {
                 "indicator": "RSI",
                 "value": fresh.get("rsi_value"),

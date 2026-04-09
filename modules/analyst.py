@@ -49,14 +49,29 @@ _price_cache: dict[str, dict] = {}
 
 # ── Public API ───────────────────────────────────────────────────────────────
 
-def compute_signals(symbol: str, target_date: Optional[date] = None) -> dict:
+def compute_signals(
+    symbol: str,
+    target_date: Optional[date] = None,
+    *,
+    force: bool = False,
+    persist: bool = True,
+) -> dict:
     """
     Compute RSI and MACD for `symbol` as of `target_date` (default: today).
 
     Cache behaviour:
       - If today's signals already exist in the DB → skip computation,
-        read from DB, and return immediately.
+        read from DB, and return immediately (unless force=True).
       - Price history is loaded via TTL RAM cache (1 hour TTL).
+
+    Args:
+        symbol: Stock ticker e.g. 'VCB'
+        target_date: Compute signals as of this date (default: today)
+        force: If True, skip DB stale-check and always recompute.
+               Used by the EOD scheduler to overwrite intraday signals.
+        persist: If True (default), upsert computed signals to the DB.
+                 Set to False for on-the-fly computations that should not
+                 pollute the signals table with potentially incomplete data.
 
     Returns:
         dict with keys: symbol, signal_date, rsi_value, rsi_label,
@@ -67,10 +82,13 @@ def compute_signals(symbol: str, target_date: Optional[date] = None) -> dict:
     target_str = target.isoformat()
 
     # ── Stale-check: return cached DB result if signals exist for today ────
-    cached = _get_cached_signals_from_db(symbol, target)
-    if cached is not None:
-        logger.info(f"Cache hit (DB): signals for {symbol} on {target_str} already computed.")
-        return cached
+    if not force:
+        cached = _get_cached_signals_from_db(symbol, target)
+        if cached is not None:
+            logger.info(f"Cache hit (DB): signals for {symbol} on {target_str} already computed.")
+            return cached
+    else:
+        logger.info(f"Force mode: skipping DB cache check for {symbol} on {target_str}")
 
     # ── Load price history (TTL RAM cache) ────────────────────────────────
     df = _load_price_history(symbol, lookback=LOOKBACK_DAYS)
@@ -100,8 +118,11 @@ def compute_signals(symbol: str, target_date: Optional[date] = None) -> dict:
     logger.info(f"Signals computed for {symbol} on {target_str}: {summary}")
 
     # ── Upsert into signals table ──────────────────────────────────────────
-    _upsert_signal(symbol, target, "RSI", rsi_value, rsi_label)
-    _upsert_signal(symbol, target, "MACD", macd_value, macd_label)
+    if persist:
+        _upsert_signal(symbol, target, "RSI", rsi_value, rsi_label)
+        _upsert_signal(symbol, target, "MACD", macd_value, macd_label)
+    else:
+        logger.info(f"persist=False: skipping DB upsert for {symbol} on {target_str}")
 
     return {
         "symbol": symbol.upper(),
