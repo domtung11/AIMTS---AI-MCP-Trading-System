@@ -46,6 +46,11 @@ class Settings(BaseSettings):
     news_max_articles_per_symbol: int = 20
     news_retention_days: int = 30
 
+    # Telegram alerts (Sprint 4b)
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    telegram_enabled: bool = True
+
     # -- Convenience properties -----------------------------------------------
 
     @property

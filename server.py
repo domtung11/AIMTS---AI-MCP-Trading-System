@@ -9,6 +9,7 @@ from modules.holiday import get_upcoming_holidays
 from modules.analyst import get_latest_signals, get_latest_price, compute_signals, _price_cache
 from modules.storage import fetch_ohlcv as _fetch_ohlcv
 from modules.news import get_news_for_symbol, search_news_articles, run_news_crawl
+from modules.alerter import send_telegram_alert
 
 # Fix Windows encoding FIRST before anything else
 os.environ["PYTHONIOENCODING"] = "utf-8"
@@ -583,6 +584,22 @@ def search_news(keywords: str, limit: int = 10) -> str:
         ensure_ascii=False,
         default=str,
     )
+
+
+@mcp.tool()
+def send_telegram(message: str) -> str:
+    """
+    Send a text message to the configured Telegram group.
+
+    Use this after generating a daily analysis or dashboard to send a
+    Vietnamese summary to the team.  Supports Telegram HTML formatting:
+    <b>bold</b>, <i>italic</i>, <code>code</code>.
+
+    Args:
+        message: Summary text to send to Telegram.
+    """
+    result = send_telegram_alert(message=message)
+    return json.dumps(result, ensure_ascii=False, default=str)
 
 
 if __name__ == "__main__":
