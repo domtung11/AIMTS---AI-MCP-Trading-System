@@ -5,7 +5,7 @@
 **Project:** AI MCP Trading System | **Owner:** ATG
 **Developer:** Tùng (Do Manh Tung) | **CEO / Stakeholder:** Vũ Quang Thụy (ATG)
 **Repository:** https://github.com/domtung11/vnstock-mcp (Private)
-**Current version:** v0.4.0-dev (Sprint 4a — News module in progress) | **Status:** Active development
+**Current version:** v0.4.0-dev (Sprint 4b done — ready to tag) | **Status:** Active development
 
 ---
 
@@ -37,7 +37,7 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 1. **15:00 ICT every trading day** — `scheduler.py` automatically fetches EOD price data for all 32 watchlist symbols, computes RSI and MACD signals (with `force=True` to overwrite any stale on-the-fly signals), and stores everything in PostgreSQL. Holidays and weekends are skipped automatically.
 2. **15:02 ICT** — the scheduler crawls financial news from cafef, vietstock, and vneconomy, matching articles to watchlist symbols.
 3. **After 15:02** — the analyst opens Claude Desktop, runs a prompt, and Claude synthesizes price data, signals, and news from the database into a structured report.
-4. **One command** — the analyst reviews and instructs Claude to push the report to a Telegram group via `send_telegram` MCP tool *(Sprint 4b, planned)*.
+4. **One command** — the analyst reviews and instructs Claude to push the report to a Telegram group via `send_telegram` MCP tool.
 
 **Result:** ~10 minutes of human intervention per day. Everything else is automated.
 
@@ -81,7 +81,7 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 │                    ▼                                            │
 │             Synthesized report (prices + signals + news)        │
 │                    │                                            │
-│             Analyst reviews ──▶ send_telegram tool (Sprint 4b)  │
+│             Analyst reviews ──▶ send_telegram tool              │
 │                                        │                        │
 │                                        ▼                        │
 │                                  Telegram group                 │
@@ -104,8 +104,8 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 | S2 | Automate it | APScheduler EOD job at 15:00 ICT + watchlist CRUD + holiday awareness | ✅ Complete — v0.2.0 |
 | S3 | Make it smart | RSI + MACD signals, OHLCV cache layer, configurable TTL/schedule | ✅ Complete — v0.3.1 |
 | — | Dashboard | Artifact Dashboard system prompt + CLAUDE.md + expanded watchlist | ✅ Complete |
-| S4a | Make it aware (News) | News crawling (vnstock_news) + storage + 3 MCP tools + scheduler job | 🔧 In Progress |
-| S4b | Make it aware (Telegram) | Telegram bot integration + send_telegram tool | 📋 Planned |
+| S4a | Make it aware (News) | News crawling (vnstock_news) + storage + 3 MCP tools + scheduler job | ✅ Complete |
+| S4b | Make it aware (Telegram) | Telegram bot integration + send_telegram tool | ✅ Complete |
 | S5 | Make it solid | Docker deployment, CI-enforced test coverage >80% | 📋 Planned |
 | S6 | Make it complete | 20+ MCP tools, intraday data, FX rates, macro indicators | 📋 Planned |
 
@@ -134,7 +134,7 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 ```
 vnstock-mcp/
 │
-├── server.py                  # FastMCP server — 19 MCP tools, STDIO transport
+├── server.py                  # FastMCP server — 20 MCP tools, STDIO transport
 │                              # Hosts OHLCV RAM cache (TTL: OHLCV_CACHE_TTL_MINUTES)
 │
 ├── scheduler.py               # Standalone APScheduler process — 5 scheduled jobs:
@@ -158,9 +158,10 @@ vnstock-mcp/
 ├── .env                       # ⚠️ NOT committed — contains real secrets
 │
 ├── prompts/
-│   └── dashboard_prompt.md    # Claude Desktop system prompt for HTML dashboard generation
-│                              # Includes Trade Setups section (Senior Trader persona,
-│                              # entry/SL/TP/R:R ratio, conviction score 1-10)
+│   ├── dashboard_prompt.md    # Claude Desktop system prompt for HTML dashboard generation
+│   │                          # Includes Trade Setups section (Senior Trader persona,
+│   │                          # entry/SL/TP/R:R ratio, conviction score 1-10)
+│   └── aimts_dashboard_prompt_v2.md # Enhanced dashboard prompt v2 — improved execution fidelity
 │
 ├── migrations/
 │   ├── 001_init.sql           # price_history + fetch_log tables
@@ -193,10 +194,14 @@ vnstock-mcp/
 │   │                          #   persist=False → skip DB upsert (used by analyze_symbol on-the-fly)
 │   │                          # 2-layer RAM cache for price data (TTL: PRICE_CACHE_TTL_MINUTES)
 │   │
-│   └── news.py                # News crawling via vnstock_news (Sprint 4a)
-│                              # Crawls cafef, vietstock, vneconomy
-│                              # Symbol matching via SYMBOL_ALIASES + regex
-│                              # Retention policy: deletes articles > NEWS_RETENTION_DAYS old
+│   ├── news.py                # News crawling via vnstock_news (Sprint 4a)
+│   │                          # Crawls cafef, vietstock, vneconomy
+│   │                          # Symbol matching via SYMBOL_ALIASES + regex
+│   │                          # Retention policy: deletes articles > NEWS_RETENTION_DAYS old
+│   │
+│   └── alerter.py             # Telegram Bot API integration (Sprint 4b)
+│                              # send_message() + send_telegram_alert()
+│                              # Auto-truncates to 4096 chars, HTML parse mode
 │
 └── tests/
     ├── test_sprint1.py        # Core MCP tools (Sprint 1)
@@ -207,7 +212,8 @@ vnstock-mcp/
     ├── test_retry_warmup.py   # Retry backoff + warmup job logic
     ├── test_config.py         # Config loading and format validation
     ├── test_sprint4_news.py   # News crawling + MCP tools + retention policy (Sprint 4a)
-    └── test_signal_fix.py     # force/persist params in compute_signals() (bug fix coverage)
+    ├── test_signal_fix.py     # force/persist params in compute_signals() (bug fix coverage)
+    └── test_sprint4_telegram.py # Telegram alerter, config validation, message truncation (28 tests)
 ```
 
 **Key design principle:** `eod_job.py` is the single source of truth for EOD fetch logic. Both `scheduler.py` (automated 15:00 job) and the `trigger_eod_fetch` MCP tool (manual trigger) call `run_eod_job()` — no duplicated logic. Similarly, `news.py`'s `run_news_crawl()` is the single source of truth for news crawling.
@@ -223,7 +229,7 @@ vnstock-mcp/
 
 ## 6. MCP Tools Reference
 
-All 19 tools are accessible from Claude Desktop after server setup.
+All 20 tools are accessible from Claude Desktop after server setup.
 
 ### Sprint 1 — Core Data Tools (7 tools)
 
@@ -263,6 +269,12 @@ All 19 tools are accessible from Claude Desktop after server setup.
 | `trigger_news_crawl()` | Manually trigger news crawler (crawls cafef, vietstock, vneconomy) |
 | `get_news(symbol, days)` | Get news articles for a symbol from last N days (default: 7 days) |
 | `search_news(keywords, limit)` | Search news by keyword in title/summary (default: limit=10) |
+
+### Sprint 4b — Telegram Alerts (1 tool)
+
+| Tool | Description |
+|------|-------------|
+| `send_telegram(message)` | Send a text message to the configured Telegram group. Supports HTML formatting (`<b>`, `<i>`, `<code>`). Auto-truncates to 4096 characters. Requires `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in `.env`. |
 
 ---
 
@@ -501,6 +513,11 @@ NEWS_FETCH_ENABLED=true
 NEWS_CACHE_TTL_MINUTES=120
 NEWS_MAX_ARTICLES_PER_SYMBOL=20
 NEWS_RETENTION_DAYS=30
+
+# ── Telegram alerts (Sprint 4b) ──────────────────────────────────────────────
+TELEGRAM_BOT_TOKEN=                    # Bot token from @BotFather
+TELEGRAM_CHAT_ID=                      # Target chat/group ID
+TELEGRAM_ENABLED=true                  # Set to false to disable sending
 ```
 
 **How values are read in code:**
@@ -596,7 +613,7 @@ After 15:02 → Open Claude Desktop
               → Claude reads prices, signals, and news from PostgreSQL
               → Synthesizes insights into structured report
               → Review the report
-              → [Sprint 4b] Instruct Claude to push report to Telegram
+              → Instruct Claude to push report to Telegram via send_telegram tool
 ```
 
 ### Example Claude Desktop prompts
@@ -613,6 +630,7 @@ Clear all OHLCV cache
 Get the latest news for VCB
 Search news for "lãi suất"
 Trigger news crawl
+Send this report to Telegram
 ```
 
 ---
@@ -631,7 +649,7 @@ Run with coverage report:
 & "C:\Users\<YourUsername>\.venv\Scripts\python.exe" -m pytest tests/ --cov=. --cov-report=term-missing
 ```
 
-**Current test status:** 221 tests across 9 test files | Coverage: >80%
+**Current test status:** 249 tests across 10 test files | Coverage: >80%
 
 | Test file | Coverage area |
 |-----------|---------------|
@@ -644,6 +662,7 @@ Run with coverage report:
 | `test_config.py` | Config loading, HH:MM format, TTL conversion (31 tests) |
 | `test_sprint4_news.py` | News crawling, symbol matching, MCP tools, retention policy (38 tests) |
 | `test_signal_fix.py` | force/persist params, stale signal overwrite, EOD integration (12 tests) |
+| `test_sprint4_telegram.py` | Telegram alerter: send_telegram tool, config checks, truncation, error handling (28 tests) |
 
 **Monkeypatching rule:** Always patch at the module where the name is **used**, not where it is defined. This is the most common source of test failures on this project.
 
@@ -737,10 +756,10 @@ remove: remove: deprecated TCBS screener call
 | `v0.2.0` | Sprint 2 — Scheduler + automation | ✅ Tagged |
 | `v0.3.0` | Sprint 3 — RSI + MACD signals | ✅ Tagged |
 | `v0.3.1` | Sprint 3 — Unified config + DB keepalive + test_config.py | ✅ Tagged on `main` |
-| `v0.4.0` | Sprint 4 — News + Telegram | 🔧 In Progress (S4a news done, S4b Telegram planned) |
+| `v0.4.0` | Sprint 4 — News + Telegram | ✅ Complete (S4a news + S4b Telegram done, ready to tag) |
 | `v0.5.0` | Sprint 5 — Docker + full CI coverage | 📋 Planned |
 | `v1.0.0` | Sprint 6 — Full product | 📋 Planned |
 
 ---
 
-*Last updated: 2026-04-09 | v0.4.0-dev — Sprint 4a news module in progress*
+*Last updated: 2026-04-13 | v0.4.0-dev — Sprint 4b Telegram alerter done*
