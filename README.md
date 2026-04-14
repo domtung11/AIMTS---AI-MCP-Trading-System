@@ -164,7 +164,7 @@ vnstock-mcp/
 │
 ├── requirements.txt           # All public package dependencies
 ├── cloudflared.yml            # Cloudflare tunnel config
-├── start_with_timesfm.py      # Launcher script: starts TimesFM service + scheduler together
+├── start_with_timesfm.py      # Launcher script: starts TimesFM service + MCP server together
 ├── .env.template              # Environment variable template — copy to .env and fill in
 ├── .env                       # ⚠️ NOT committed — contains real secrets
 │
@@ -504,6 +504,8 @@ Set the content to (adjust username and path):
 
 > ⚠️ Save as **UTF-8 without BOM** — use Notepad, never PowerShell `Out-File` (which adds a BOM character that breaks JSON parsing).
 
+> **With TimesFM predictions:** Replace `server.py` with `start_with_timesfm.py` in the `args` array. This wrapper starts the TimesFM microservice as a background process before launching the MCP server. If TimesFM is already running or its venv is missing, it silently skips and proceeds with the MCP server only.
+
 Restart Claude Desktop completely. The vnstock MCP tools should now appear.
 
 ### Step 8 — Verify the connection
@@ -818,7 +820,7 @@ remove: remove: deprecated TCBS screener call
 | `v0.3.0` | Sprint 3 — RSI + MACD signals | ✅ Tagged |
 | `v0.3.1` | Sprint 3 — Unified config + DB keepalive + test_config.py | ✅ Tagged on `main` |
 | `v0.4.0` | Sprint 4 — News + Telegram | ✅ Complete (ready to tag) |
-| `v0.5.0` | Sprint 5 — Docker + full CI coverage | 📋 Planned |
+| `v0.5.0` | Sprint 5 — TimesFM prediction + Docker + CI | 📋 Planned |
 | `v1.0.0` | Sprint 6 — Full product | 📋 Planned |
 
 ---
