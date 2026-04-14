@@ -165,6 +165,28 @@ def scheduled_eod():
         logger.error(f"Scheduled EOD job raised an exception: {exc}", exc_info=True)
 
 
+def scheduled_prediction():
+    """Post-EOD TimesFM prediction for watchlist symbols."""
+    logger.info("=" * 60)
+    logger.info("TimesFM prediction job triggered by scheduler")
+    logger.info("=" * 60)
+    try:
+        from modules.predictor import predict_batch
+        symbols = get_symbols()
+        result = predict_batch(symbols)
+        logger.info("-" * 60)
+        logger.info(f"Status      : {result.get('status', '').upper()}")
+        logger.info(f"Success     : {result.get('success', 0)} symbols")
+        logger.info(f"Failed      : {result.get('failed', 0)} symbols")
+        logger.info(f"Skipped     : {len(result.get('skipped', []))} symbols")
+        logger.info(f"Duration    : {result.get('duration_ms', 0)} ms")
+        if result.get("errors"):
+            logger.warning(f"Errors      : {result['errors']}")
+        logger.info("-" * 60)
+    except Exception as exc:
+        logger.error(f"Scheduled prediction raised an exception: {exc}", exc_info=True)
+
+
 def scheduled_news_crawl():
     """Post-EOD news crawl for watchlist symbols."""
     logger.info("=" * 60)
@@ -215,6 +237,15 @@ if __name__ == "__main__":
         _news_minute -= 60
         _news_hour += 1
     logger.info(f"News crawl scheduled -- runs Mon-Fri at {_news_hour:02d}:{_news_minute:02d} ICT")
+    _pred_minute = _eod_minute + 5
+    _pred_hour = _eod_hour
+    if _pred_minute >= 60:
+        _pred_minute -= 60
+        _pred_hour += 1
+    if _settings.timesfm_enabled:
+        logger.info(f"Prediction scheduled -- runs Mon-Fri at {_pred_hour:02d}:{_pred_minute:02d} ICT")
+    else:
+        logger.info("Prediction job disabled (TIMESFM_ENABLED=false)")
     if _settings.db_keepalive_interval_minutes > 0:
         logger.info(f"DB keepalive scheduled -- every {_settings.db_keepalive_interval_minutes} min")
     else:
@@ -289,6 +320,22 @@ if __name__ == "__main__":
         misfire_grace_time=3600,
         coalesce=True,
     )
+
+    # Job 6: TimesFM predictions (5 minutes after EOD)
+    if _settings.timesfm_enabled:
+        scheduler.add_job(
+            scheduled_prediction,
+            trigger=CronTrigger(
+                hour=_pred_hour,
+                minute=_pred_minute,
+                timezone=ICT,
+                day_of_week="mon-fri",
+            ),
+            id="prediction",
+            name="TimesFM Prediction",
+            misfire_grace_time=3600,
+            coalesce=True,
+        )
 
     # Job 4: DB keepalive -- interval-based, runs all week
     if _settings.db_keepalive_interval_minutes > 0:

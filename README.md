@@ -5,7 +5,7 @@
 **Project:** AI MCP Trading System | **Owner:** ATG
 **Developer:** Tùng (Do Manh Tung) | **CEO / Stakeholder:** Vũ Quang Thụy (ATG)
 **Repository:** https://github.com/domtung11/vnstock-mcp (Private)
-**Current version:** v0.4.0-dev (Sprint 4b done — ready to tag) | **Status:** Active development
+**Current version:** v0.5.0-dev (Sprint 5a — TimesFM prediction) | **Status:** Active development
 
 ---
 
@@ -36,8 +36,9 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 
 1. **15:00 ICT every trading day** — `scheduler.py` automatically fetches EOD price data for all 32 watchlist symbols, computes RSI and MACD signals (with `force=True` to overwrite any stale on-the-fly signals), and stores everything in PostgreSQL. Holidays and weekends are skipped automatically.
 2. **15:02 ICT** — the scheduler crawls financial news from cafef, vietstock, and vneconomy, matching articles to watchlist symbols.
-3. **After 15:02** — the analyst opens Claude Desktop, runs a prompt, and Claude synthesizes price data, signals, and news from the database into a structured report.
-4. **One command** — the analyst reviews and instructs Claude to push the report to a Telegram group via `send_telegram` MCP tool.
+3. **15:05 ICT** — the scheduler runs TimesFM AI predictions for all watchlist symbols (5-day forecast with confidence intervals).
+4. **After 15:05** — the analyst opens Claude Desktop, runs a prompt, and Claude synthesizes price data, signals, news, and predictions from the database into a structured report.
+5. **One command** — the analyst reviews and instructs Claude to push the report to a Telegram group via `send_telegram` MCP tool.
 
 **Result:** ~10 minutes of human intervention per day. Everything else is automated.
 
@@ -53,7 +54,8 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 │   Job 2: 14:55 ICT Mon–Fri  → warm-up DB connection            │
 │   Job 3: 15:00 ICT Mon–Fri  → EOD fetch + compute signals      │
 │   Job 4: 15:02 ICT Mon–Fri  → news crawl (Sprint 4a)           │
-│   Job 5: every 30 min       → DB keepalive ping (SELECT 1)     │
+│   Job 5: 15:05 ICT Mon–Fri  → TimesFM predictions (Sprint 5a) │
+│   Job 6: every 30 min       → DB keepalive ping (SELECT 1)     │
 │                                                                 │
 │   ┌──────────────┐   ┌──────────────┐   ┌──────────────────┐   │
 │   │  Vnstock API │   │ analyst.py   │   │  news crawler    │   │
@@ -63,11 +65,17 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 │          │                   │                    │             │
 │          └───────────────────┴────────────────────┘             │
 │                              │                                  │
+│   ┌──────────────────┐      │                                  │
+│   │ TimesFM service  │      │                                  │
+│   │ localhost:8100   │──────┤                                  │
+│   │ (Sprint 5a)      │      │                                  │
+│   └──────────────────┘      │                                  │
 │                              ▼                                  │
 │                    ┌──────────────────┐                         │
 │                    │   PostgreSQL     │                         │
 │                    │ price · signals  │                         │
-│                    │ news · logs      │                         │
+│                    │ news · predict   │                         │
+│                    │ logs             │                         │
 │                    └──────────────────┘                         │
 └─────────────────────────────────────────────────────────────────┘
                               │
@@ -90,9 +98,10 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 
 **Transport:** Claude Desktop connects to `server.py` via **MCP STDIO transport** — no network port required.
 
-**Two independent processes:**
+**Three independent processes:**
 - `server.py` — launched automatically by Claude Desktop on startup
 - `scheduler.py` — must be started separately in a dedicated terminal; shares only PostgreSQL and `watchlist.json` with `server.py`, never shares RAM
+- `timesfm-service/` — optional TimesFM prediction microservice at `localhost:8100`; started via `start_with_timesfm.py` or independently
 
 ---
 
@@ -106,7 +115,8 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 | — | Dashboard | Artifact Dashboard system prompt + CLAUDE.md + expanded watchlist | ✅ Complete |
 | S4a | Make it aware (News) | News crawling (vnstock_news) + storage + 3 MCP tools + scheduler job | ✅ Complete |
 | S4b | Make it aware (Telegram) | Telegram bot integration + send_telegram tool | ✅ Complete |
-| S5 | Make it solid | Docker deployment, CI-enforced test coverage >80% | 📋 Planned |
+| S5a | Make it predict | TimesFM AI price prediction — 5-day forecast + direction/confidence | ✅ Complete |
+| S5b | Make it solid | Docker deployment, CI-enforced test coverage >80% | 📋 Planned |
 | S6 | Make it complete | 20+ MCP tools, intraday data, FX rates, macro indicators | 📋 Planned |
 
 ---
@@ -120,7 +130,7 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 | Stock data (free) | vnstock | v3.5.0 |
 | Stock data (Gold) | vnstock_data | v3.0.0 — Bronze+ tier, mandatory `source=` param |
 | Pipeline (Gold) | vnstock_pipeline | v2.0.1 — Gold tier only |
-| News (Gold) | vnstock_news | v2.1.0 — Silver+ tier |
+| News (Gold) | vnstock_news | v2.2.0 — Silver+ tier |
 | Database | PostgreSQL | v18 |
 | Scheduler | APScheduler | 3.x |
 | Language | Python | 3.14.4 (upgraded from 3.10.6) |
@@ -134,13 +144,13 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 ```
 vnstock-mcp/
 │
-├── server.py                  # FastMCP server — 20 MCP tools, STDIO transport
+├── server.py                  # FastMCP server — 22 MCP tools, STDIO transport
 │                              # Hosts OHLCV RAM cache (TTL: OHLCV_CACHE_TTL_MINUTES)
 │
-├── scheduler.py               # Standalone APScheduler process — 5 scheduled jobs:
+├── scheduler.py               # Standalone APScheduler process — 6 scheduled jobs:
 │                              #   cache_clear (09:00 ICT), warmup (14:55),
 │                              #   eod_fetch (15:00), news_crawl (15:02),
-│                              #   db_keepalive (every 30 min)
+│                              #   prediction (15:05), db_keepalive (every 30 min)
 │
 ├── config.py                  # pydantic-settings — all config loaded from .env
 │                              # Only property: postgres_dsn (computed connection string)
@@ -154,6 +164,7 @@ vnstock-mcp/
 │
 ├── requirements.txt           # All public package dependencies
 ├── cloudflared.yml            # Cloudflare tunnel config
+├── start_with_timesfm.py      # Launcher script: starts TimesFM service + scheduler together
 ├── .env.template              # Environment variable template — copy to .env and fill in
 ├── .env                       # ⚠️ NOT committed — contains real secrets
 │
@@ -163,11 +174,17 @@ vnstock-mcp/
 │   │                          # entry/SL/TP/R:R ratio, conviction score 1-10)
 │   └── aimts_dashboard_prompt_v2.md # Enhanced dashboard prompt v2 — improved execution fidelity
 │
+├── timesfm-service/           # TimesFM prediction microservice (Sprint 5a)
+│   ├── main.py                # FastAPI app at localhost:8100
+│   ├── requirements.txt       # ML dependencies (timesfm, torch, etc.)
+│   └── ...                    # Model config and utilities
+│
 ├── migrations/
 │   ├── 001_init.sql           # price_history + fetch_log tables
 │   ├── 002_scheduler.sql      # scheduler_run table
 │   ├── 003_signals.sql        # signals table (RSI + MACD)
-│   └── 004_news.sql           # news_articles table (Sprint 4a)
+│   ├── 004_news.sql           # news_articles table (Sprint 4a)
+│   └── 005_predictions.sql    # predictions table (Sprint 5a — TimesFM forecasts)
 │
 ├── modules/
 │   ├── __init__.py
@@ -194,14 +211,18 @@ vnstock-mcp/
 │   │                          #   persist=False → skip DB upsert (used by analyze_symbol on-the-fly)
 │   │                          # 2-layer RAM cache for price data (TTL: PRICE_CACHE_TTL_MINUTES)
 │   │
-│   ├── news.py                # News crawling via vnstock_news (Sprint 4a)
+│   ├── news.py                # News crawling via vnstock_news Crawler class (Sprint 4a)
 │   │                          # Crawls cafef, vietstock, vneconomy
 │   │                          # Symbol matching via SYMBOL_ALIASES + regex
 │   │                          # Retention policy: deletes articles > NEWS_RETENTION_DAYS old
 │   │
-│   └── alerter.py             # Telegram Bot API integration (Sprint 4b)
-│                              # send_message() + send_telegram_alert()
-│                              # Auto-truncates to 4096 chars, HTML parse mode
+│   ├── alerter.py             # Telegram Bot API integration (Sprint 4b)
+│   │                          # send_message() + send_telegram_alert()
+│   │                          # Auto-truncates to 4096 chars, HTML parse mode
+│   │
+│   └── predictor.py           # TimesFM microservice HTTP client (Sprint 5a)
+│                              # predict_symbol(), predict_batch(), _store_predictions()
+│                              # Graceful degradation if service is down
 │
 └── tests/
     ├── test_sprint1.py        # Core MCP tools (Sprint 1)
@@ -211,9 +232,10 @@ vnstock-mcp/
     ├── test_sprint3_cache.py  # OHLCV + analyst cache behaviour
     ├── test_retry_warmup.py   # Retry backoff + warmup job logic
     ├── test_config.py         # Config loading and format validation
-    ├── test_sprint4_news.py   # News crawling + MCP tools + retention policy (Sprint 4a)
+    ├── test_sprint4_news.py   # News Crawler + MCP tools + retention + URL dedup (Sprint 4a, 42 tests)
     ├── test_signal_fix.py     # force/persist params in compute_signals() (bug fix coverage)
-    └── test_sprint4_telegram.py # Telegram alerter, config validation, message truncation (28 tests)
+    ├── test_sprint4_telegram.py # Telegram alerter, config validation, message truncation (28 tests)
+    └── test_sprint5_prediction.py # TimesFM predictor, MCP tools, config, DB storage (32 tests)
 ```
 
 **Key design principle:** `eod_job.py` is the single source of truth for EOD fetch logic. Both `scheduler.py` (automated 15:00 job) and the `trigger_eod_fetch` MCP tool (manual trigger) call `run_eod_job()` — no duplicated logic. Similarly, `news.py`'s `run_news_crawl()` is the single source of truth for news crawling.
@@ -229,7 +251,7 @@ vnstock-mcp/
 
 ## 6. MCP Tools Reference
 
-All 20 tools are accessible from Claude Desktop after server setup.
+All 22 tools are accessible from Claude Desktop after server setup.
 
 ### Sprint 1 — Core Data Tools (7 tools)
 
@@ -275,6 +297,13 @@ All 20 tools are accessible from Claude Desktop after server setup.
 | Tool | Description |
 |------|-------------|
 | `send_telegram(message)` | Send a text message to the configured Telegram group. Supports HTML formatting (`<b>`, `<i>`, `<code>`). Auto-truncates to 4096 characters. Requires `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in `.env`. |
+
+### Sprint 5a — Prediction Tools (2 tools)
+
+| Tool | Description |
+|------|-------------|
+| `predict_symbol(symbol, horizon)` | Generate 5-day price forecast using TimesFM AI model. Returns predicted closes, P10/P50/P90 quantiles, direction (BULLISH/BEARISH/NEUTRAL), and confidence score. Requires TimesFM microservice running. |
+| `get_predictions(symbol, days)` | Read stored predictions from the `predictions` table (no microservice call). Shows forecast trajectories, confidence intervals, and direction for recent days. |
 
 ---
 
@@ -325,6 +354,22 @@ Stores crawled news articles matched to watchlist symbols.
 | `author` | VARCHAR(200) | Article author |
 
 Unique constraint: `(url)`
+
+### `predictions` *(Sprint 5a)*
+Stores TimesFM AI price forecasts.
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `symbol` | VARCHAR(10) | Stock ticker |
+| `prediction_date` | DATE | Date the prediction was made |
+| `target_date` | DATE | Forecasted date |
+| `horizon_day` | INTEGER | Day offset (1–5) |
+| `predicted_close` | NUMERIC | Predicted closing price |
+| `quantile_10` / `quantile_50` / `quantile_90` | NUMERIC | Confidence interval bounds |
+| `direction` | VARCHAR(20) | `BULLISH`, `BEARISH`, `NEUTRAL` |
+| `confidence` | NUMERIC | Confidence score (0–100) |
+| `model_version` | VARCHAR(50) | TimesFM model version |
+| `computed_at` | TIMESTAMPTZ | When the prediction was generated |
 
 ### `fetch_log`
 Every fetch attempt logged here — symbol, data type, status (`success`/`error`), row count, error message, duration_ms.
@@ -420,6 +465,7 @@ psql -U postgres -d vnstock_mcp -f migrations/001_init.sql
 psql -U postgres -d vnstock_mcp -f migrations/002_scheduler.sql
 psql -U postgres -d vnstock_mcp -f migrations/003_signals.sql
 psql -U postgres -d vnstock_mcp -f migrations/004_news.sql
+psql -U postgres -d vnstock_mcp -f migrations/005_predictions.sql
 ```
 
 Grant table ownership to the `vnstock` user:
@@ -430,6 +476,7 @@ ALTER TABLE fetch_log OWNER TO vnstock;
 ALTER TABLE scheduler_run OWNER TO vnstock;
 ALTER TABLE signals OWNER TO vnstock;
 ALTER TABLE news_articles OWNER TO vnstock;
+ALTER TABLE predictions OWNER TO vnstock;
 ```
 
 > ⚠️ Each migration file must include `ALTER TABLE ... OWNER TO vnstock`. If adding future migrations, follow this pattern.
@@ -518,6 +565,12 @@ NEWS_RETENTION_DAYS=30
 TELEGRAM_BOT_TOKEN=                    # Bot token from @BotFather
 TELEGRAM_CHAT_ID=                      # Target chat/group ID
 TELEGRAM_ENABLED=true                  # Set to false to disable sending
+
+# ── TimesFM prediction service (Sprint 5a) ───────────────────────────────
+TIMESFM_ENABLED=true                   # Set to false to skip predictions
+TIMESFM_SERVICE_URL=http://localhost:8100
+TIMESFM_FORECAST_HORIZON=5            # Days ahead to predict
+TIMESFM_REQUEST_TIMEOUT=30            # Seconds per request
 ```
 
 **How values are read in code:**
@@ -554,7 +607,7 @@ Open a dedicated PowerShell terminal and keep it running:
 & "C:\Users\<YourUsername>\.venv\Scripts\python.exe" "C:\path\to\vnstock-mcp\scheduler.py"
 ```
 
-The scheduler runs **5 jobs**:
+The scheduler runs **6 jobs**:
 
 | Job | Schedule | Action |
 |-----|----------|--------|
@@ -562,6 +615,7 @@ The scheduler runs **5 jobs**:
 | `warmup` | 14:55 ICT, Mon–Fri | Pre-warms DB connection 5 minutes before EOD fetch |
 | `eod_fetch` | 15:00 ICT, Mon–Fri | Fetches OHLCV for all watchlist symbols → upserts to DB → computes RSI/MACD → logs to `scheduler_run` |
 | `news_crawl` | 15:02 ICT, Mon–Fri | Crawls financial news from cafef, vietstock, vneconomy → matches to watchlist symbols → upserts to `news_articles` |
+| `prediction` | 15:05 ICT, Mon–Fri | TimesFM batch predictions for all watchlist symbols (if `TIMESFM_ENABLED=true`) |
 | `db_keepalive` | Every 30 min, daily | Runs `SELECT 1` via `ping_db()` to keep TCP connection alive |
 
 The scheduler skips Vietnamese public holidays automatically (from `holidays.json`). It also retries failed symbol fetches up to **3 times** with exponential backoff (5s → 10s → 20s).
@@ -607,10 +661,14 @@ Remove MSB from my watchlist
                → matches articles to watchlist symbols
                → upserts to news_articles table
 
-After 15:02 → Open Claude Desktop
+15:05 ICT  → scheduler fires TimesFM predictions (if enabled)
+               → batch predict for 32 symbols
+               → stores forecasts in predictions table
+
+After 15:05 → Open Claude Desktop
               → Run:
                 "Analyze all symbols in my watchlist and give me a summary report"
-              → Claude reads prices, signals, and news from PostgreSQL
+              → Claude reads prices, signals, news, and predictions from PostgreSQL
               → Synthesizes insights into structured report
               → Review the report
               → Instruct Claude to push report to Telegram via send_telegram tool
@@ -631,6 +689,8 @@ Get the latest news for VCB
 Search news for "lãi suất"
 Trigger news crawl
 Send this report to Telegram
+Predict VCB for the next 5 days
+Get predictions for FPT
 ```
 
 ---
@@ -649,7 +709,7 @@ Run with coverage report:
 & "C:\Users\<YourUsername>\.venv\Scripts\python.exe" -m pytest tests/ --cov=. --cov-report=term-missing
 ```
 
-**Current test status:** 249 tests across 10 test files | Coverage: >80%
+**Current test status:** 285 tests across 11 test files | Coverage: >80%
 
 | Test file | Coverage area |
 |-----------|---------------|
@@ -660,9 +720,10 @@ Run with coverage report:
 | `test_sprint3_cache.py` | OHLCV cache and analyst cache behaviour (38 tests) |
 | `test_retry_warmup.py` | Retry backoff (3x) and warmup job logic (16 tests) |
 | `test_config.py` | Config loading, HH:MM format, TTL conversion (31 tests) |
-| `test_sprint4_news.py` | News crawling, symbol matching, MCP tools, retention policy (38 tests) |
+| `test_sprint4_news.py` | News Crawler, symbol matching, MCP tools, retention, URL dedup (42 tests) |
 | `test_signal_fix.py` | force/persist params, stale signal overwrite, EOD integration (12 tests) |
 | `test_sprint4_telegram.py` | Telegram alerter: send_telegram tool, config checks, truncation, error handling (28 tests) |
+| `test_sprint5_prediction.py` | TimesFM predictor: predict_symbol, get_predictions, config, DB storage, graceful degradation (32 tests) |
 
 **Monkeypatching rule:** Always patch at the module where the name is **used**, not where it is defined. This is the most common source of test failures on this project.
 
@@ -756,10 +817,10 @@ remove: remove: deprecated TCBS screener call
 | `v0.2.0` | Sprint 2 — Scheduler + automation | ✅ Tagged |
 | `v0.3.0` | Sprint 3 — RSI + MACD signals | ✅ Tagged |
 | `v0.3.1` | Sprint 3 — Unified config + DB keepalive + test_config.py | ✅ Tagged on `main` |
-| `v0.4.0` | Sprint 4 — News + Telegram | ✅ Complete (S4a news + S4b Telegram done, ready to tag) |
+| `v0.4.0` | Sprint 4 — News + Telegram | ✅ Complete (ready to tag) |
 | `v0.5.0` | Sprint 5 — Docker + full CI coverage | 📋 Planned |
 | `v1.0.0` | Sprint 6 — Full product | 📋 Planned |
 
 ---
 
-*Last updated: 2026-04-13 | v0.4.0-dev — Sprint 4b Telegram alerter done*
+*Last updated: 2026-04-14 | v0.5.0-dev — Sprint 5a done, 285 tests, 22 MCP tools*

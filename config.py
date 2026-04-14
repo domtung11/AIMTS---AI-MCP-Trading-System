@@ -51,6 +51,12 @@ class Settings(BaseSettings):
     telegram_chat_id: str = ""
     telegram_enabled: bool = True
 
+    # TimesFM prediction service (Sprint 5a)
+    timesfm_enabled: bool = True
+    timesfm_service_url: str = "http://localhost:8100"
+    timesfm_forecast_horizon: int = 5
+    timesfm_request_timeout: int = 30
+
     # -- Convenience properties -----------------------------------------------
 
     @property

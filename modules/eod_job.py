@@ -144,6 +144,26 @@ def run_eod_job(triggered_by: str = "scheduler", force: bool = False) -> dict:
                     signal_results[symbol] = {"error": str(sig_exc)}
         except ImportError:
             logger.warning("analyst module not found — skipping signal computation")
+    # ── Predictions (TimesFM service) ─────────────────────────────────────
+    prediction_results: dict = {}
+    if success_list:
+        try:
+            from config import get_settings as _get_settings
+            _cfg = _get_settings()
+            if _cfg.timesfm_enabled:
+                from modules.predictor import predict_batch
+                logger.info("Running TimesFM batch predictions for %d symbols", len(success_list))
+                prediction_results = predict_batch(success_list)
+                pred_status = prediction_results.get("status", "unknown")
+                logger.info(
+                    "TimesFM predictions done — status=%s, success=%s, failed=%s",
+                    pred_status,
+                    prediction_results.get("success", 0),
+                    prediction_results.get("failed", 0),
+                )
+        except Exception as pred_exc:
+            logger.warning("TimesFM predictions skipped: %s", pred_exc)
+
     _log_run(
         triggered_by=triggered_by,
         total=total,
@@ -164,7 +184,8 @@ def run_eod_job(triggered_by: str = "scheduler", force: bool = False) -> dict:
         "success": success_list,
         "failed": failed_list,
         "duration_ms": duration_ms,
-        "signals": signal_results,       # <-- THÊM DÒNG NÀY
+        "signals": signal_results,
+        "predictions": prediction_results,
     }
 
 

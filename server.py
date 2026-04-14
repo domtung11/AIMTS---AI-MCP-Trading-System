@@ -10,6 +10,11 @@ from modules.analyst import get_latest_signals, get_latest_price, compute_signal
 from modules.storage import fetch_ohlcv as _fetch_ohlcv
 from modules.news import get_news_for_symbol, search_news_articles, run_news_crawl
 from modules.alerter import send_telegram_alert
+from modules.predictor import (
+    predict_symbol as _predict_symbol,
+    get_latest_predictions,
+    check_service_health as _check_timesfm_health,
+)
 
 # Fix Windows encoding FIRST before anything else
 os.environ["PYTHONIOENCODING"] = "utf-8"
@@ -458,6 +463,32 @@ def analyze_symbol(symbol: str) -> str:
     rsi = signal_map.get("RSI", {})
     macd = signal_map.get("MACD", {})
 
+    # Prediction data (from DB — no microservice call)
+    prediction_block = None
+    try:
+        pred_rows = get_latest_predictions(symbol, days=1)
+        if pred_rows:
+            closes = [float(r["predicted_close"]) for r in pred_rows if r.get("predicted_close")]
+            q10s = [float(r["quantile_10"]) for r in pred_rows if r.get("quantile_10")]
+            q90s = [float(r["quantile_90"]) for r in pred_rows if r.get("quantile_90")]
+            prediction_block = {
+                "direction":    pred_rows[0].get("direction", "N/A"),
+                "confidence":   float(pred_rows[0]["confidence"]) if pred_rows[0].get("confidence") is not None else None,
+                "forecast_5d":  closes,
+                "range_5d":     {"low": min(q10s) if q10s else None, "high": max(q90s) if q90s else None},
+                "model":        pred_rows[0].get("model_version", "N/A"),
+                "computed_at":  str(pred_rows[0].get("computed_at", "N/A")),
+            }
+    except Exception as pred_exc:
+        logger.debug("No prediction data for %s: %s", symbol, pred_exc)
+
+    pred_summary = ""
+    if prediction_block and prediction_block.get("direction") != "N/A":
+        pred_summary = (
+            f" | TimesFM={prediction_block['direction']}"
+            f"({prediction_block.get('confidence', '?')}%)"
+        )
+
     result = {
         "symbol": symbol.upper(),
         "price": {
@@ -478,10 +509,12 @@ def analyze_symbol(symbol: str) -> str:
             "label":        macd.get("signal_label", "N/A"),
             "signal_date":  str(macd.get("signal_date", "N/A")),
         },
+        "prediction": prediction_block,
         "summary": (
             f"{symbol.upper()} close={price.get('close', '?')} | "
             f"RSI={rsi.get('value', '?')}({rsi.get('signal_label', '?')}) | "
             f"MACD={macd.get('signal_label', '?')}"
+            f"{pred_summary}"
         ),
     }
 
@@ -580,6 +613,52 @@ def search_news(keywords: str, limit: int = 10) -> str:
             "keywords": keywords,
             "count": len(articles),
             "articles": articles,
+        },
+        ensure_ascii=False,
+        default=str,
+    )
+
+
+@mcp.tool()
+def predict_symbol(symbol: str, horizon: int = 5) -> str:
+    """
+    Generate a 5-day price forecast for a symbol using TimesFM AI model.
+
+    Calls the TimesFM prediction microservice with ~1 year of historical
+    close prices.  Returns predicted closes, P10/P50/P90 quantiles,
+    direction (BULLISH/BEARISH/NEUTRAL), and confidence score.
+
+    Results are automatically stored in the predictions table.
+
+    Requires the TimesFM service to be running (timesfm-service/).
+
+    Args:
+        symbol:  Stock ticker e.g. 'VCB', 'FPT'
+        horizon: Number of trading days to forecast (default 5, max 30)
+    """
+    result = _predict_symbol(symbol, horizon=horizon)
+    return json.dumps(result, ensure_ascii=False, default=str)
+
+
+@mcp.tool()
+def get_predictions(symbol: str, days: int = 7) -> str:
+    """
+    Get stored TimesFM price predictions for a symbol.
+
+    Reads from the predictions table — no microservice call needed.
+    Shows forecast trajectories, confidence intervals, and direction.
+
+    Args:
+        symbol: Stock ticker e.g. 'VCB'
+        days:   Look back N days for prediction history (default 7)
+    """
+    rows = get_latest_predictions(symbol, days=days)
+    return json.dumps(
+        {
+            "symbol": symbol.upper(),
+            "days": days,
+            "count": len(rows),
+            "predictions": rows,
         },
         ensure_ascii=False,
         default=str,

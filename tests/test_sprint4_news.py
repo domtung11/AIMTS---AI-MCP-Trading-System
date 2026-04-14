@@ -290,27 +290,144 @@ class TestRunNewsCrawl:
 
 class TestCrawlSite:
 
-    def test_empty_dataframe(self, monkeypatch):
-        monkeypatch.setattr("modules.news.get_db_connection", MagicMock())
-
-        mock_bc_class = MagicMock()
-        mock_bc_instance = MagicMock()
-        mock_bc_instance.fetch_articles.return_value = pd.DataFrame()
-        mock_bc_class.return_value = mock_bc_instance
+    def test_no_metadata_returns_zero(self, monkeypatch):
+        """Crawler.get_articles returns empty list → no articles fetched."""
+        mock_crawler_class = MagicMock()
+        mock_crawler_instance = MagicMock()
+        mock_crawler_instance.get_articles.return_value = []
+        mock_crawler_class.return_value = mock_crawler_instance
 
         import modules.news as news_mod
-        with patch.object(news_mod, "_crawl_site", wraps=news_mod._crawl_site):
-            # Patch BatchCrawler inside the function via vnstock_news import
-            with patch.dict("sys.modules", {"vnstock_news": MagicMock(BatchCrawler=mock_bc_class)}):
-                result = news_mod._crawl_site("cafef", limit=5, symbols=["VCB"])
+        with patch.dict("sys.modules", {"vnstock_news": MagicMock(Crawler=mock_crawler_class)}):
+            result = news_mod._crawl_site("cafef", limit=5, symbols=["VCB"])
         assert result["articles_fetched"] == 0
 
     def test_crawl_exception_handled(self, monkeypatch):
+        """Exception during metadata fetch is caught and reported."""
         import modules.news as news_mod
         with patch.dict("sys.modules", {"vnstock_news": MagicMock(
-                BatchCrawler=MagicMock(side_effect=Exception("network error")))}):
+                Crawler=MagicMock(side_effect=Exception("network error")))}):
             result = news_mod._crawl_site("cafef", limit=5, symbols=["VCB"])
         assert "cafef" in result["errors"][0]
+
+    def test_skips_existing_urls(self, monkeypatch):
+        """URLs already in DB are skipped — no detail fetch for them."""
+        mock_crawler_class = MagicMock()
+        mock_crawler_instance = MagicMock()
+        mock_crawler_instance.get_articles.return_value = [
+            {"url": "https://cafef.vn/old.html", "lastmod": "2026-04-10"},
+            {"url": "https://cafef.vn/new.html", "lastmod": "2026-04-13"},
+        ]
+        mock_crawler_instance.get_article_details.return_value = {
+            "title": "New article", "publish_time": "2026-04-13",
+            "content": "text", "author": "A", "category": "Finance",
+        }
+        mock_crawler_class.return_value = mock_crawler_instance
+
+        # Mock DB: old URL already exists
+        monkeypatch.setattr("modules.news._get_existing_urls",
+                            lambda: {"https://cafef.vn/old.html"})
+
+        mock_conn = MagicMock()
+        mock_conn.__enter__ = lambda s: mock_conn
+        mock_conn.__exit__ = MagicMock(return_value=False)
+        mock_cursor = MagicMock()
+        mock_conn.cursor.return_value.__enter__ = lambda s: mock_cursor
+        mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        monkeypatch.setattr("modules.news.get_db_connection", lambda: mock_conn)
+
+        import modules.news as news_mod
+        with patch.dict("sys.modules", {"vnstock_news": MagicMock(Crawler=mock_crawler_class)}):
+            result = news_mod._crawl_site("cafef", limit=5, symbols=["VCB"])
+
+        # Only the new URL should be fetched
+        assert mock_crawler_instance.get_article_details.call_count == 1
+        assert result["articles_fetched"] == 1
+
+    def test_sorts_by_lastmod_descending(self, monkeypatch):
+        """Metadata is sorted newest-first so head(limit) picks recent articles."""
+        mock_crawler_class = MagicMock()
+        mock_crawler_instance = MagicMock()
+        mock_crawler_instance.get_articles.return_value = [
+            {"url": "https://cafef.vn/old.html", "lastmod": "2026-01-01"},
+            {"url": "https://cafef.vn/new.html", "lastmod": "2026-04-13"},
+            {"url": "https://cafef.vn/mid.html", "lastmod": "2026-03-01"},
+        ]
+        mock_crawler_instance.get_article_details.return_value = {
+            "title": "Article", "publish_time": "2026-04-13",
+            "content": "text", "author": "A",
+        }
+        mock_crawler_class.return_value = mock_crawler_instance
+
+        monkeypatch.setattr("modules.news._get_existing_urls", lambda: set())
+
+        mock_conn = MagicMock()
+        mock_conn.__enter__ = lambda s: mock_conn
+        mock_conn.__exit__ = MagicMock(return_value=False)
+        mock_cursor = MagicMock()
+        mock_conn.cursor.return_value.__enter__ = lambda s: mock_cursor
+        mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        monkeypatch.setattr("modules.news.get_db_connection", lambda: mock_conn)
+
+        import modules.news as news_mod
+        # limit=2 → should pick the 2 newest (new + mid), drop old
+        with patch.dict("sys.modules", {"vnstock_news": MagicMock(Crawler=mock_crawler_class)}):
+            result = news_mod._crawl_site("cafef", limit=2, symbols=[])
+
+        # 2 detail fetches (new + mid), not old
+        assert mock_crawler_instance.get_article_details.call_count == 2
+        fetched_urls = [call.args[0] for call in mock_crawler_instance.get_article_details.call_args_list]
+        assert "https://cafef.vn/new.html" in fetched_urls
+        assert "https://cafef.vn/mid.html" in fetched_urls
+        assert "https://cafef.vn/old.html" not in fetched_urls
+
+    def test_all_urls_in_db_returns_zero(self, monkeypatch):
+        """When all metadata URLs exist in DB, no details are fetched."""
+        mock_crawler_class = MagicMock()
+        mock_crawler_instance = MagicMock()
+        mock_crawler_instance.get_articles.return_value = [
+            {"url": "https://cafef.vn/a.html", "lastmod": "2026-04-13"},
+        ]
+        mock_crawler_class.return_value = mock_crawler_instance
+
+        monkeypatch.setattr("modules.news._get_existing_urls",
+                            lambda: {"https://cafef.vn/a.html"})
+
+        import modules.news as news_mod
+        with patch.dict("sys.modules", {"vnstock_news": MagicMock(Crawler=mock_crawler_class)}):
+            result = news_mod._crawl_site("cafef", limit=5, symbols=[])
+
+        assert result["articles_fetched"] == 0
+        mock_crawler_instance.get_article_details.assert_not_called()
+
+    def test_rss_link_column_renamed(self, monkeypatch):
+        """RSS metadata uses 'link' column — should be handled as 'url'."""
+        mock_crawler_class = MagicMock()
+        mock_crawler_instance = MagicMock()
+        mock_crawler_instance.get_articles.return_value = [
+            {"link": "https://vietstock.vn/1.html", "publish_time": "2026-04-13"},
+        ]
+        mock_crawler_instance.get_article_details.return_value = {
+            "title": "RSS article", "publish_time": "2026-04-13",
+            "content": "text",
+        }
+        mock_crawler_class.return_value = mock_crawler_instance
+
+        monkeypatch.setattr("modules.news._get_existing_urls", lambda: set())
+
+        mock_conn = MagicMock()
+        mock_conn.__enter__ = lambda s: mock_conn
+        mock_conn.__exit__ = MagicMock(return_value=False)
+        mock_cursor = MagicMock()
+        mock_conn.cursor.return_value.__enter__ = lambda s: mock_cursor
+        mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        monkeypatch.setattr("modules.news.get_db_connection", lambda: mock_conn)
+
+        import modules.news as news_mod
+        with patch.dict("sys.modules", {"vnstock_news": MagicMock(Crawler=mock_crawler_class)}):
+            result = news_mod._crawl_site("vietstock", limit=5, symbols=[])
+
+        assert result["articles_fetched"] == 1
 
 
 # ── MCP tools ────────────────────────────────────────────────────────────────

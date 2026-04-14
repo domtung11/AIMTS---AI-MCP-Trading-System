@@ -76,6 +76,22 @@ def _delete_old_articles(retention_days: int) -> int:
         raise
 
 
+def _get_existing_urls(days: int = 7) -> set[str]:
+    """Get URLs already stored in news_articles (last N days).
+
+    Used to skip re-fetching articles we already have in DB.
+    """
+    sql = "SELECT url FROM news_articles WHERE fetched_at >= NOW() - INTERVAL '%s days'"
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql, (days,))
+                return {r["url"] for r in cur.fetchall()}
+    except Exception as exc:
+        logger.error(f"Failed to load existing URLs: {exc}")
+        return set()
+
+
 def _upsert_news_article(
     conn,
     title: str,
@@ -113,44 +129,101 @@ def _upsert_news_article(
 
 
 def _crawl_site(site_name: str, limit: int, symbols: list[str]) -> dict:
-    """Crawl a single news site. Returns {articles_fetched, articles_matched, errors}."""
+    """Crawl a single news site. Returns {articles_fetched, articles_matched, errors}.
+
+    Uses Crawler directly (not BatchCrawler) to get metadata first, sort by
+    date descending, then fetch article details only for new URLs.
+    """
+    import pandas as pd
+
     result = {"articles_fetched": 0, "articles_matched": 0, "errors": []}
 
-    # Redirect stdout — vnstock_news may print to stdout
+    # --- Phase 1: get article metadata (URLs + dates) ----------------------
     old_stdout = sys.stdout
     sys.stdout = sys.stderr
     try:
-        from vnstock_news import BatchCrawler
-        bc = BatchCrawler(site_name=site_name, debug=False, request_delay=0.5)
-        df = bc.fetch_articles(limit=limit)
+        from vnstock_news import Crawler
+        crawler = Crawler(site_name=site_name, debug=False)
+        # Fetch more metadata than needed so we can sort by date and pick newest
+        metadata = crawler.get_articles(limit=limit * 5)
     except Exception as exc:
-        logger.error(f"Crawl failed for site [{site_name}]: {exc}")
+        logger.error(f"Crawl metadata failed for site [{site_name}]: {exc}")
         result["errors"].append(f"{site_name}: {exc}")
         return result
     finally:
         sys.stdout = old_stdout
 
-    if df is None or df.empty:
-        logger.info(f"No articles from [{site_name}]")
+    if not metadata:
+        logger.info(f"No article metadata from [{site_name}]")
         return result
 
+    # --- Phase 2: sort by date descending, pick newest N -------------------
+    meta_df = pd.DataFrame(metadata)
+
+    # Normalise URL column name (RSS uses 'link', sitemap uses 'url')
+    if "link" in meta_df.columns and "url" not in meta_df.columns:
+        meta_df = meta_df.rename(columns={"link": "url"})
+
+    # Sort by whichever date column is available
+    date_col = None
+    for col in ("lastmod", "publish_time", "pubDate"):
+        if col in meta_df.columns:
+            meta_df[col] = pd.to_datetime(meta_df[col], errors="coerce")
+            if not meta_df[col].dropna().empty:
+                date_col = col
+                break
+
+    if date_col:
+        meta_df = meta_df.dropna(subset=[date_col])
+        meta_df = meta_df.sort_values(by=date_col, ascending=False)
+
+    meta_df = meta_df.head(limit)
+
+    # --- Phase 3: skip URLs already in DB ----------------------------------
+    existing_urls = _get_existing_urls()
+    new_urls = []
+    for _, row in meta_df.iterrows():
+        url = row.get("url", "")
+        if url and url not in existing_urls:
+            new_urls.append(url)
+
+    if not new_urls:
+        logger.info(f"Site [{site_name}]: all {len(meta_df)} articles already in DB")
+        return result
+
+    logger.info(f"Site [{site_name}]: {len(new_urls)} new URLs to fetch details for")
+
+    # --- Phase 4: fetch article details + store ----------------------------
+    old_stdout = sys.stdout
+    sys.stdout = sys.stderr
     try:
+        from vnstock_news import Crawler
+        crawler = Crawler(site_name=site_name, debug=False)
+
         with get_db_connection() as conn:
-            for _, row in df.iterrows():
-                title = row.get("title", "")
-                url = row.get("url", "")
-                if not title or not url:
+            for url in new_urls:
+                try:
+                    detail = crawler.get_article_details(url)
+                    if detail is None:
+                        continue
+                    time.sleep(0.5)  # rate limit
+                except Exception as exc:
+                    logger.warning(f"Failed to fetch article detail [{url}]: {exc}")
                     continue
 
-                # Parse publish_time
-                pub_time = row.get("publish_time")
+                title = detail.get("title", "")
+                if not title:
+                    continue
+
+                # Parse publish_time from article detail
+                pub_time = detail.get("publish_time")
                 if pub_time is not None:
                     try:
                         if hasattr(pub_time, "to_pydatetime"):
                             pub_time = pub_time.to_pydatetime()
                         elif isinstance(pub_time, str):
                             from dateutil.parser import parse as dt_parse
-                            pub_time = dt_parse(pub_time)
+                            pub_time = dt_parse(pub_time, dayfirst=True)
                     except Exception:
                         pub_time = None
 
@@ -162,10 +235,10 @@ def _crawl_site(site_name: str, limit: int, symbols: list[str]) -> dict:
                     source_site=site_name,
                     url=url,
                     published_at=pub_time,
-                    summary=row.get("short_description"),
-                    content=row.get("content"),
-                    category=row.get("category"),
-                    author=row.get("author"),
+                    summary=detail.get("short_description"),
+                    content=detail.get("content"),
+                    category=detail.get("category"),
+                    author=detail.get("author"),
                     symbol=symbol,
                 )
                 if ok:
@@ -177,6 +250,8 @@ def _crawl_site(site_name: str, limit: int, symbols: list[str]) -> dict:
     except Exception as exc:
         logger.error(f"DB error while storing articles from [{site_name}]: {exc}")
         result["errors"].append(f"{site_name} DB: {exc}")
+    finally:
+        sys.stdout = old_stdout
 
     logger.info(
         f"Site [{site_name}]: fetched={result['articles_fetched']}, "

@@ -7,7 +7,7 @@
 2. Start a **new conversation**
 3. Copy everything between `=== PROMPT START ===` and `=== PROMPT END ===` below
 4. Paste it as your message and press Enter
-5. Wait ~2-3 minutes — Claude will make ~28 sequential tool calls
+5. Wait ~5-8 minutes — Claude will make ~60 sequential tool calls (32 predictions + 32 analyses + extras)
 6. When done, Claude outputs a `html` code block — copy its contents and save as `dashboard_YYYYMMDD.html`
 7. Double-click the saved file to open in your browser
 
@@ -44,6 +44,24 @@ If `recent_runs` is empty, set all `last_run` fields to `"N/A"` and `last_run_st
 
 ---
 
+## STEP 1.5 — Generate AI predictions for all symbols
+
+For **every** symbol in `symbols_list`, call `predict_symbol(symbol=<symbol>, horizon=5)`.
+
+**Why this step exists:** `analyze_symbol` (Step 2) only **reads** predictions from the database — it does not generate them. This step populates the `predictions` table so Step 2 can return prediction data.
+
+**Early-exit rule:** If the **first** `predict_symbol` call fails with a connection error or timeout (TimesFM service is offline), **skip all remaining** `predict_symbol` calls. Do not waste time on 31 more timeouts. Set `PREDICTIONS_AVAILABLE = false` and continue to Step 2.
+
+For each call:
+- If it succeeds → predictions are now stored in the DB. Continue.
+- If it fails for a specific symbol (e.g., insufficient price history) → record the failure, continue to the next symbol.
+
+Set `PREDICTIONS_AVAILABLE = true` if at least one call succeeded.
+
+> This step adds ~32 tool calls. It is normal for some symbols to fail (not enough historical data). Do not abort the pipeline.
+
+---
+
 ## STEP 2 — Analyze every watchlist symbol
 
 For **every** symbol in `symbols_list`, call `analyze_symbol(symbol=<symbol>)`.
@@ -60,7 +78,25 @@ macd_label: response["macd"]["label"]       // treat as uppercase: "BULLISH_CROS
 error:      false
 ```
 
-> **Note:** Normalize `rsi_label` and `macd_label` to UPPERCASE before storing (e.g., `"bullish_cross"` → `"BULLISH_CROSS"`). This prevents label-matching failures in later steps.
+If `response["prediction"]` is **not null**, also record:
+```
+pred_direction:   response["prediction"]["direction"]          // "BULLISH" | "BEARISH" | "NEUTRAL"
+pred_confidence:  response["prediction"]["confidence"]         // float 0-100
+pred_forecast_5d: response["prediction"]["forecast_5d"]        // array of up to 5 floats
+pred_range_low:   response["prediction"]["range_5d"]["low"]    // float
+pred_range_high:  response["prediction"]["range_5d"]["high"]   // float
+pred_model:       response["prediction"]["model"]              // string e.g. "timesfm-1.0-200m-pytorch"
+```
+
+Then **compute** two derived fields:
+```
+pred_target_5d:   pred_forecast_5d[-1]                                    // last element = 5th-day predicted price, or null if pred_forecast_5d is null
+pred_change_pct:  round((pred_forecast_5d[-1] - close) / close * 100, 2) // % change from current close to 5th-day forecast, or null
+```
+
+If `response["prediction"]` **is null** (TimesFM service offline or no prediction available), set all `pred_*` fields to `null` (including `pred_target_5d` and `pred_change_pct`). This is a valid state — the dashboard must render correctly with or without prediction data.
+
+> **Note:** Normalize `rsi_label` and `macd_label` to UPPERCASE before storing (e.g., `"bullish_cross"` → `"BULLISH_CROSS"`). Normalize `pred_direction` to UPPERCASE as well. This prevents label-matching failures in later steps.
 
 If a call fails for any symbol, record `{ symbol: <symbol>, error: true }` and **continue to the next symbol**.
 
@@ -74,15 +110,23 @@ For every **non-errored** symbol from Step 2, compute a score using this exact f
 score = abs(rsi_value - 50) * 2
 if macd_label in ("BULLISH_CROSS", "BEARISH_CROSS"):
     score = score + 20
+if pred_direction is not null and pred_direction != "NEUTRAL":
+    score = score + (pred_confidence * 0.3)
 ```
 
-**Worked example:**
-- Symbol VCB: rsi_value=65.25, macd_label="BULLISH_CROSS"
+**Worked examples:**
+- Symbol VCB: rsi_value=65.25, macd_label="BULLISH_CROSS", pred_direction="BULLISH", pred_confidence=72.5
   → step 1: abs(65.25 - 50) * 2 = 30.50
-  → step 2: macd qualifies → 30.50 + 20 = **50.50**
-- Symbol HPG: rsi_value=50.00, macd_label="NEUTRAL"
+  → step 2: macd qualifies → 30.50 + 20 = 50.50
+  → step 3: prediction qualifies → 50.50 + (72.5 * 0.3) = **72.25**
+- Symbol HPG: rsi_value=50.00, macd_label="NEUTRAL", pred_direction=null
   → step 1: abs(50.00 - 50) * 2 = 0.00
-  → step 2: macd does not qualify → **0.00**
+  → step 2: macd does not qualify → 0.00
+  → step 3: pred_direction is null → no bonus → **0.00**
+- Symbol FPT: rsi_value=35.00, macd_label="BULLISH_CROSS", pred_direction="NEUTRAL", pred_confidence=45.0
+  → step 1: abs(35.00 - 50) * 2 = 30.00
+  → step 2: macd qualifies → 30.00 + 20 = 50.00
+  → step 3: pred_direction is NEUTRAL → no bonus → **50.00**
 
 Sort all symbols by `score` descending.
 Errored symbols go at the end with `score: null`.
@@ -118,14 +162,19 @@ ORDER BY published_at DESC NULLS LAST
 LIMIT 60
 ```
 
-From the returned rows (`response["data"]`), pick the **10 most notable, important, and high-impact** headlines. Apply these criteria **in priority order**:
+From the returned rows (`response["data"]`), select the **10 most important and recent** headlines using a two-pass approach:
 
+**Pass 1 — Recency filter:**
+- Keep only articles with `published_at` within the **last 48 hours**
+- If fewer than 10 remain, expand to **72 hours**; still fewer, expand to **7 days**
+- If still fewer than 10, use all available
+
+**Pass 2 — Importance ranking** (from the recency-filtered pool):
 1. **Impact level** — prioritize market-moving news: earnings reports, M&A, policy changes, regulatory actions, macroeconomic data
 2. **Relevance to watchlist** — prefer articles with a non-null `symbol` matching a watchlist symbol
 3. **Source diversity** — do not select more than 4 articles from any single `source_site`
-4. **Recency** — prefer articles published within the last 48 hours
 
-If fewer than 10 articles exist in the database, use all available.
+Select the top 10 from this ranked pool.
 
 For each selected headline, format `published_at` as `"DD/MM/YYYY HH:MM"` (convert from ISO if needed).
 
@@ -164,27 +213,42 @@ Store results:
 
 ## STEP 7 — Write the Vietnamese technical market commentary
 
-Based **only** on technical signals from Step 2 (no news), write **3–5 sentences in Vietnamese** for `TECHNICAL_SUMMARY`.
+Based **only** on technical signals and AI predictions from Step 2 (no news), write **3–5 sentences in Vietnamese** for `TECHNICAL_SUMMARY`.
 
 Requirements:
 - Reference specific symbols with their exact RSI values (e.g., "VCB có RSI 65.25")
 - Name any MACD crosses (bullish or bearish) by symbol
+- Where TimesFM predictions are available (`pred_direction` is not null):
+  - Highlight symbols where TimesFM direction **aligns** with RSI/MACD (convergence strengthens the signal)
+  - Flag symbols where TimesFM **contradicts** RSI/MACD (e.g., "RSI qua ban nhung TimesFM du bao BEARISH — tin hieu mau thuan")
+  - Include confidence levels for notable predictions (e.g., "TimesFM du bao BULLISH voi do tin cay 72.5%")
+- If all `pred_direction` values are null (service offline), omit prediction references — do not mention TimesFM at all
 - Cross-reference against `SYMBOLS_DATA` before writing — do not invent or misattribute values
 - End with a one-sentence overall market tone assessment
-- Preserve ticker symbols and abbreviations (RSI, MACD) in English
+- Preserve ticker symbols and abbreviations (RSI, MACD, TimesFM) in English
 
 ---
 
-## STEP 8 — Combined Technical + Fundamental insights
+## STEP 8 — Combined Technical + News + AI Prediction insights
 
-Using both technical signals (Step 2) and news analysis (Step 6), write a **holistic synthesis in Vietnamese** (3–5 sentences) for `COMBINED_INSIGHTS`.
+Using technical signals (Step 2), news analysis (Step 6), and AI predictions (Step 2 `pred_*` fields), write a **holistic synthesis in Vietnamese** (3–5 sentences) for `COMBINED_INSIGHTS`.
 
 Requirements:
-- Show interaction between signals and news (e.g., "FPT có MACD cắt lên VÀ tin tức lợi nhuận tích cực, củng cố xu hướng tăng")
-- Identify any conflicts (e.g., "HPG cho thấy RSI quá bán nhưng tin tức phản ánh nhu cầu thép yếu — cần thận trọng")
+- Show interaction between all three data sources:
+  - **Triple alignment** (e.g., "FPT co MACD cat len, tin tuc loi nhuan tich cuc, VA TimesFM du bao BULLISH (72.5%) — tin hieu dong thuan manh")
+  - **Partial alignment** (e.g., "VCB: RSI + MACD bullish va TimesFM BULLISH, nhung tin tuc trung tinh — theo xu huong ky thuat")
+  - **Conflicts** (e.g., "HPG cho thay RSI qua ban nhung TimesFM du bao BEARISH voi do tin cay 80% — tin hieu mau thuan, can than trong")
+- Identify symbols with highest prediction confidence and note whether it reinforces or contradicts other signals
 - End with a combined outlook sentence
 
-If `NEWS_DATA` is empty, set `COMBINED_INSIGHTS` = `"Hôm nay không có dữ liệu tin tức. Nhận định chỉ dựa trên phân tích kỹ thuật."`
+If `NEWS_DATA` is empty and all `pred_direction` are null:
+  → `COMBINED_INSIGHTS` = `"Hôm nay không có dữ liệu tin tức và dự báo AI. Nhận định chỉ dựa trên phân tích kỹ thuật."`
+
+If `NEWS_DATA` is empty but predictions are available:
+  → Synthesize technicals + predictions only. Note the absence of news data.
+
+If predictions are all null but news is available:
+  → Synthesize technicals + news only. Do not mention TimesFM.
 
 ---
 
@@ -220,28 +284,38 @@ rr:            risk:reward ratio string "1:X.X"
 score:         conviction score — INTEGER from 1 to 10, no decimals
 position_pct:  portfolio allocation — use EXACTLY one of: 2, 3, or 5
                score 8-10 → 5 | score 6-7 → 3 | score 5 → 2
-reasoning:     2-4 sentences in Vietnamese referencing BOTH technicals and fundamentals
-               (or note absence of news if NEWS_DATA is empty)
+reasoning:     2-4 sentences in Vietnamese referencing technicals, fundamentals, AND AI prediction
+               (or note absence of news/prediction if unavailable)
 invalidation:  1 sentence in Vietnamese describing what invalidates the setup
-technicals:    brief summary: "RSI: X.XX (label), MACD: label"
+technicals:    brief summary including prediction: "RSI: X.XX (label), MACD: label, TimesFM: DIRECTION (XX.X%)" or "RSI: X.XX (label), MACD: label" if pred_direction is null
+prediction:    "TimesFM: DIRECTION (XX.X%), 5d target: XX.XX" or null if pred_direction is null
 fundamentals:  brief news sentiment summary, or null if no news matched this symbol
 ```
+
+**Conviction adjustment from AI prediction:**
+- If `pred_direction` aligns with trade direction (BULLISH→LONG or BEARISH→SHORT) AND `pred_confidence` > 60 → add +1 to score (max 10)
+- If `pred_direction` contradicts trade direction (BEARISH→LONG or BULLISH→SHORT) AND `pred_confidence` > 70 → subtract -1 from score (min 1)
+- If `pred_direction` is null or NEUTRAL → no adjustment
 
 **SHORT setup gate (all three required, no exceptions):**
 - RSI > 70 (overbought)
 - MACD label = "BEARISH_CROSS"
 - At least one matched news article with sentiment = "NEGATIVE"
 
-**Worked example (LONG):**
+> Note: TimesFM BEARISH prediction can optionally **reinforce** a SHORT setup (boost conviction) but is NOT required to pass the gate.
+
+**Worked example (LONG with prediction):**
 ```
 symbol: "FPT", direction: "LONG", type: "SWING", timeframe: "3-5 ngày",
 entry: 145.0, entry_type: "limit", entry_note: "Mua tại vùng hỗ trợ 144-145",
 sl: 140.0, tp1: 152.0, tp2: 158.0,
 rr: "1:1.4"  // abs(152-145)/abs(145-140) = 7/5 = 1.4
 score: 8, position_pct: 5,
-reasoning: "RSI 35 gần vùng quá bán, MACD vừa cắt lên cho thấy đà tăng ngắn hạn. Lợi nhuận Q1 vượt kỳ vọng 15% hỗ trợ cơ bản tích cực. Vùng hỗ trợ 144-145 được kiểm tra 3 lần trong 30 ngày qua. Tỷ lệ R:R 1.4 hấp dẫn với rủi ro được kiểm soát.",
+  // base conviction 7, +1 from TimesFM BULLISH (72.5%) aligning with LONG = 8
+reasoning: "RSI 35 gần vùng quá bán, MACD vừa cắt lên cho thấy đà tăng ngắn hạn. TimesFM dự báo BULLISH với độ tin cậy 72.5%, mục tiêu 5 ngày 152.3 — củng cố quan điểm mua. Lợi nhuận Q1 vượt kỳ vọng 15% hỗ trợ cơ bản tích cực. Vùng hỗ trợ 144-145 được kiểm tra 3 lần trong 30 ngày qua.",
 invalidation: "Phá vỡ hỗ trợ 140 với khối lượng lớn hơn trung bình 30 ngày.",
-technicals: "RSI: 35.20 (OVERSOLD), MACD: BULLISH_CROSS",
+technicals: "RSI: 35.20 (OVERSOLD), MACD: BULLISH_CROSS, TimesFM: BULLISH (72.5%)",
+prediction: "TimesFM: BULLISH (72.5%), 5d target: 152.3",
 fundamentals: "Lợi nhuận Q1 vượt kỳ vọng 15%"
 ```
 
@@ -263,6 +337,8 @@ Before generating HTML, verify that all of these are populated (non-null, non-em
 - [ ] `COMBINED_INSIGHTS` — non-empty Vietnamese string
 - [ ] `TRADE_SETUPS` — array (empty array `[]` is valid)
 - [ ] `DASHBOARD_DATE` — derived from `SYMBOLS_DATA[0].date`, reformatted as `"DD/MM/YYYY"`
+- [ ] `pred_direction` values — each is `null` (service down, valid) or one of `"BULLISH"` / `"BEARISH"` / `"NEUTRAL"`
+- [ ] If any `pred_direction` is non-null, `pred_confidence` must be a number 0–100
 
 If any required variable is missing, complete the missing step before proceeding.
 
@@ -278,6 +354,8 @@ If any required variable is missing, complete the missing step before proceeding
 > - Only replace the `/* fill in */` placeholders and the empty string/array literals in the DATA section.
 > - If generation is interrupted, restart from `<!DOCTYPE html>` — do not emit a partial file.
 > - All data must be embedded as JavaScript variables (no runtime fetches).
+> - **String escaping (MANDATORY):** All string values in the DATA section must be valid JavaScript. Escape `"` as `\"`, `\` as `\\`, and backticks as `\`` inside template literals. News titles often contain Vietnamese quotation marks (`"..."`) — replace them with `\u201c` and `\u201d`. **A single unescaped quote will crash the entire dashboard.**
+> - **HTML text must be plain UTF-8 (MANDATORY):** All Vietnamese text in HTML elements (headings, labels, table cells, `<span>`, `<div>`, etc.) must remain as **plain UTF-8 characters** — NEVER convert them to `\uXXXX` Unicode escapes. Unicode escapes like `\u1EA5t` only work inside `<script>` JavaScript strings; in HTML they render as literal text `\u1EA5t`, not `ất`. Only use `\uXXXX` escapes inside JavaScript string literals in the `<script>` DATA section.
 > - Chart.js CDN only: `https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js`
 > - File must work by double-clicking in Windows Explorer (no local server required).
 
@@ -293,15 +371,23 @@ Embed data using these exact variable names and structures:
 // Errored symbols go at the end with score: null, error: true.
 const SYMBOLS_DATA = [
   {
-    symbol:     "VCB",
-    date:       "2026-04-07",
-    close:      123.45,
-    rsi_value:  65.25,
-    rsi_label:  "NEUTRAL",
-    macd_value: 0.1234,
-    macd_label: "BULLISH_CROSS",
-    score:      30.5,
-    error:      false
+    symbol:          "VCB",
+    date:            "2026-04-07",
+    close:           123.45,
+    rsi_value:       65.25,
+    rsi_label:       "NEUTRAL",
+    macd_value:      0.1234,
+    macd_label:      "BULLISH_CROSS",
+    score:           52.25,
+    error:           false,
+    pred_direction:  "BULLISH",       // or null if prediction unavailable
+    pred_confidence: 72.5,            // or null
+    pred_forecast_5d: [124.1, 124.5, 125.0, 124.8, 125.3],  // or null
+    pred_range_low:  121.0,           // or null
+    pred_range_high: 128.5,           // or null
+    pred_model:      "timesfm-1.0-200m-pytorch",  // or null
+    pred_target_5d:  125.3,           // pred_forecast_5d[-1], or null
+    pred_change_pct: 1.50             // ((125.3 - 123.45) / 123.45 * 100), or null
   },
   // ... one entry per watchlist symbol
 ];
@@ -329,6 +415,7 @@ const SCHEDULER_STATUS = {
 };
 
 // ── NEWS_DATA ────────────────────────────────────────────────────────
+// ⚠ ESCAPE all " inside title/analysis strings as \" or use Unicode \u201c \u201d
 const NEWS_DATA = [
   {
     rank:         1,
@@ -368,9 +455,10 @@ const TRADE_SETUPS = [
     rr:            "1:1.4",
     score:         8,
     position_pct:  5,
-    reasoning:     "RSI 35 gần vùng quá bán...",
+    reasoning:     "RSI 35 gần vùng quá bán, MACD cắt lên. TimesFM dự báo BULLISH (72.5%)...",
     invalidation:  "Phá vỡ hỗ trợ 140 với khối lượng lớn",
-    technicals:    "RSI: 35.2 (OVERSOLD), MACD: BULLISH_CROSS",
+    technicals:    "RSI: 35.2 (OVERSOLD), MACD: BULLISH_CROSS, TimesFM: BULLISH (72.5%)",
+    prediction:    "TimesFM: BULLISH (72.5%), 5d target: 152.3",  // or null
     fundamentals:  "Lợi nhuận Q1 vượt kỳ vọng 15%"
   },
   // ... 1-5 entries, sorted by score descending
@@ -426,6 +514,20 @@ const DASHBOARD_DATE = "07/04/2026";
     tr:last-child td { border-bottom: none; }
     tr:hover td { background: #f8fafc; }
     .sym { font-weight: 600; color: #1e40af; }
+
+    /* Column group headers */
+    .group-header th { text-align: center; font-size: 12px; font-weight: 700; padding: 6px 12px; border-bottom: 2px solid; }
+    .group-rsi  { background: #dbeafe; color: #1e40af; border-color: #93c5fd !important; }
+    .group-macd { background: #dcfce7; color: #166534; border-color: #86efac !important; }
+    .group-pred { background: #ede9fe; color: #5b21b6; border-color: #c4b5fd !important; }
+
+    /* Column background tinting */
+    th:nth-child(5), th:nth-child(6), td:nth-child(5), td:nth-child(6) { background-color: #eff6ff; }
+    th:nth-child(7), th:nth-child(8), td:nth-child(7), td:nth-child(8) { background-color: #f0fdf4; }
+    th:nth-child(n+9), td:nth-child(n+9) { background-color: #faf5ff; }
+    tr:hover td:nth-child(5), tr:hover td:nth-child(6) { background-color: #dbeafe; }
+    tr:hover td:nth-child(7), tr:hover td:nth-child(8) { background-color: #dcfce7; }
+    tr:hover td:nth-child(n+9) { background-color: #ede9fe; }
     .num { font-variant-numeric: tabular-nums; }
 
     /* Signal chips */
@@ -436,6 +538,16 @@ const DASHBOARD_DATE = "07/04/2026";
     .sig-bullish-cross { background: #bbf7d0; color: #166534; }
     .sig-bearish-cross { background: #fecaca; color: #991b1b; }
     .sig-error         { background: #f1f5f9; color: #94a3b8; font-style: italic; }
+
+    /* Positive/negative number coloring */
+    .num-positive { color: #16a34a; font-weight: 600; }
+    .num-negative { color: #dc2626; font-weight: 600; }
+
+    /* AI prediction chips */
+    .sig-ai-bullish  { background: #d1fae5; color: #065f46; }
+    .sig-ai-bearish  { background: #ffe4e6; color: #9f1239; }
+    .sig-ai-neutral  { background: #f1f5f9; color: #64748b; }
+    .sig-ai-na       { background: #f8fafc; color: #cbd5e1; font-style: italic; }
 
     /* Sentiment chips (news) */
     .sig-positive { background: #dcfce7; color: #166534; }
@@ -546,6 +658,12 @@ const DASHBOARD_DATE = "07/04/2026";
       <div class="table-wrap">
         <table>
           <thead>
+            <tr class="group-header">
+              <th colspan="4"></th>
+              <th colspan="2" class="group-rsi">RSI</th>
+              <th colspan="2" class="group-macd">MACD</th>
+              <th colspan="4" class="group-pred">Dự báo Time Series</th>
+            </tr>
             <tr>
               <th>#</th>
               <th>Mã CK</th>
@@ -555,6 +673,10 @@ const DASHBOARD_DATE = "07/04/2026";
               <th>Tín hiệu RSI</th>
               <th>MACD</th>
               <th>Tín hiệu MACD</th>
+              <th>Xu hướng</th>
+              <th>Độ tin cậy</th>
+              <th>Giá dự báo 5 phiên</th>
+              <th>% thay đổi</th>
             </tr>
           </thead>
           <tbody id="signals-tbody"></tbody>
@@ -606,7 +728,7 @@ const DASHBOARD_DATE = "07/04/2026";
   <div class="section" id="combined-section">
     <div class="section-header">
       <span>🔗</span>
-      <span class="section-title">Tổng hợp kỹ thuật & tin tức</span>
+      <span class="section-title">Tổng hợp kỹ thuật, tin tức & dự báo Time Series</span>
     </div>
     <div class="section-body">
       <div class="combined-card" id="combined-insights"></div>
@@ -667,6 +789,16 @@ const SIG_VI = {
   BULLISH_CROSS: "Cắt lên",
   BEARISH_CROSS: "Cắt xuống"
 };
+const PRED_CSS = {
+  BULLISH: "sig-ai-bullish",
+  BEARISH: "sig-ai-bearish",
+  NEUTRAL: "sig-ai-neutral"
+};
+const PRED_VI = {
+  BULLISH: "Tăng",
+  BEARISH: "Giảm",
+  NEUTRAL: "Đi ngang"
+};
 const SENTIMENT_CSS = {
   POSITIVE: "sig-positive",
   NEGATIVE: "sig-negative",
@@ -700,12 +832,15 @@ function renderTable() {
   SYMBOLS_DATA.forEach((row, i) => {
     const tr = document.createElement("tr");
     if (row.error) {
-      tr.innerHTML = `<td>${i+1}</td><td class="sym">${row.symbol}</td><td colspan="6"><span class="sig sig-error">Không có dữ liệu</span></td>`;
+      tr.innerHTML = `<td>${i+1}</td><td class="sym">${row.symbol}</td><td colspan="10"><span class="sig sig-error">Không có dữ liệu</span></td>`;
     } else {
       const rCss = SIG_CSS[row.rsi_label]  || "sig-neutral";
       const mCss = SIG_CSS[row.macd_label] || "sig-neutral";
       const rLbl = SIG_VI[row.rsi_label]   || row.rsi_label;
       const mLbl = SIG_VI[row.macd_label]  || row.macd_label;
+      const pCss = row.pred_direction ? (PRED_CSS[row.pred_direction] || "sig-ai-neutral") : "sig-ai-na";
+      const pLbl = row.pred_direction ? (PRED_VI[row.pred_direction] || row.pred_direction) : "N/A";
+      const pConf = row.pred_confidence != null ? row.pred_confidence.toFixed(1) + "%" : "—";
       tr.innerHTML = `
         <td>${i+1}</td>
         <td class="sym">${row.symbol}</td>
@@ -714,7 +849,11 @@ function renderTable() {
         <td class="num">${row.rsi_value.toFixed(2)}</td>
         <td><span class="sig ${rCss}">${rLbl}</span></td>
         <td class="num">${row.macd_value.toFixed(4)}</td>
-        <td><span class="sig ${mCss}">${mLbl}</span></td>`;
+        <td><span class="sig ${mCss}">${mLbl}</span></td>
+        <td><span class="sig ${pCss}">${pLbl}</span></td>
+        <td class="num">${pConf}</td>
+        <td class="num">${row.pred_target_5d != null ? row.pred_target_5d.toLocaleString("vi-VN") : "—"}</td>
+        <td class="num ${row.pred_change_pct != null ? (row.pred_change_pct >= 0 ? "num-positive" : "num-negative") : ""}">${row.pred_change_pct != null ? (row.pred_change_pct >= 0 ? "+" : "") + row.pred_change_pct.toFixed(2) + "%" : "—"}</td>`;
     }
     tbody.appendChild(tr);
   });
@@ -832,6 +971,9 @@ function renderSetups() {
   TRADE_SETUPS.forEach(s => {
     const scorePct = s.score * 10;
     const fillCls = s.score >= 8 ? "score-fill-high" : s.score >= 5 ? "score-fill-medium" : "score-fill-low";
+    const predHtml = s.prediction
+      ? `<div class="reasoning-tech">🤖 ${s.prediction}</div>`
+      : "";
     const fundHtml = s.fundamentals
       ? `<div class="reasoning-fund">📰 ${s.fundamentals}</div>`
       : "";
@@ -878,6 +1020,7 @@ function renderSetups() {
       </div>
       <div class="setup-reasoning">
         <div class="reasoning-tech">📊 ${s.technicals}</div>
+        ${predHtml}
         ${fundHtml}
         <div class="reasoning-text">${s.reasoning}</div>
       </div>
@@ -943,5 +1086,8 @@ window.onload = function () {
 </body>
 </html>
 ```
+
+> **IMPORTANT: DO NOT call `send_telegram` automatically.**
+> The user will review the dashboard HTML first. Only send to Telegram when the user explicitly asks for it in a follow-up message.
 
 === PROMPT END ===

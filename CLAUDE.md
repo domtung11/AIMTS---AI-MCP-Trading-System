@@ -1,8 +1,8 @@
 # AIMTS — AI MCP Trading System
 **Developer:** Tùng (Đỗ Mạnh Tùng) | **CEO / Project Owner:** Vũ Quang Thụy (ATG)
-**Current version:** v0.4.0-dev (Sprint 4b done — ready to tag) | Dashboard milestone done
-**Next:** Sprint 5 — Docker + CI
-**Last updated:** 2026-04-13
+**Current version:** v0.5.0-dev (Sprint 5a — TimesFM prediction) | Dashboard milestone done
+**Next:** Sprint 5b — Docker + CI
+**Last updated:** 2026-04-14
 
 ---
 
@@ -169,8 +169,8 @@ from modules.fetcher import fetch_price_history_data
 
 ```
 vnstock-mcp/
-├── server.py              # FastMCP server, 20 MCP tools, STDIO transport
-├── scheduler.py           # Standalone APScheduler process (5 jobs)
+├── server.py              # FastMCP server, 22 MCP tools, STDIO transport
+├── scheduler.py           # Standalone APScheduler process (6 jobs)
 ├── config.py              # pydantic-settings, loads from .env
 ├── conftest.py            # pytest path fix: sys.path.insert(0, ...) for Windows
 ├── watchlist.json         # 32 symbols (see Section 6)
@@ -190,7 +190,8 @@ vnstock-mcp/
 │   ├── 001_init.sql       # price_history + fetch_log tables
 │   ├── 002_scheduler.sql  # scheduler_run table
 │   ├── 003_signals.sql    # ta_signals table
-│   └── 004_news.sql       # news_articles table
+│   ├── 004_news.sql       # news_articles table
+│   └── 005_predictions.sql # predictions table (Sprint 5a)
 ├── modules/
 │   ├── __init__.py
 │   ├── auth.py            # register_vnstock(), get_db_connection(), ping_db(), init_db()
@@ -203,10 +204,14 @@ vnstock-mcp/
 │   │                      # compute_signals(force=, persist=):
 │   │                      #   force=True → skip DB cache, recompute (EOD job)
 │   │                      #   persist=False → skip DB upsert (analyze_symbol on-the-fly)
-│   ├── news.py            # News crawling via vnstock_news + symbol matching
+│   ├── news.py            # News crawling via vnstock_news Crawler class + symbol matching
+│   │                      # 4-phase approach: metadata → sort by date → skip existing URLs → fetch details
 │   │                      # Retention policy: deletes articles > NEWS_RETENTION_DAYS old
-│   └── alerter.py         # Telegram Bot API integration via httpx
-│                          # send_message() + send_telegram_alert(), 4096-char truncation
+│   │                      # Uses dayfirst=True for Vietnamese DD/MM date parsing
+│   ├── alerter.py         # Telegram Bot API integration via httpx
+│   │                      # send_message() + send_telegram_alert(), 4096-char truncation
+│   └── predictor.py       # TimesFM microservice HTTP client (Sprint 5a)
+│                          # predict_symbol(), predict_batch(), _store_predictions()
 └── tests/
     ├── test_sprint1.py        # 30 tests (Sprint 1 tools)
     ├── test_sprint2.py        # 15 tests (scheduler + watchlist + holiday)
@@ -215,16 +220,17 @@ vnstock-mcp/
     ├── test_sprint3_cache.py  # 38 tests (cache behaviour)
     ├── test_retry_warmup.py   # 16 tests (retry logic + warmup job)
     ├── test_config.py         # 31 tests (config loading + format validation)
-    ├── test_sprint4_news.py   # 38 tests (news module + MCP tools + retention)
+    ├── test_sprint4_news.py   # 42 tests (news Crawler + MCP tools + retention + URL dedup)
     ├── test_signal_fix.py     # 12 tests (force/persist params, stale signal fix)
-    └── test_sprint4_telegram.py # 28 tests (Telegram alerter, config, truncation)
+    ├── test_sprint4_telegram.py # 28 tests (Telegram alerter, config, truncation)
+    └── test_sprint5_prediction.py # 32 tests (TimesFM predictor, MCP tools, config)
 ```
 
 **Key design principle:** `eod_job.py` is the single source of truth for EOD fetch logic. Both `scheduler.py` (automated) and `trigger_eod_fetch` MCP tool (manual) call `run_eod_job()` from here. Never duplicate fetch logic.
 
 ---
 
-## 5. MCP TOOLS (20 total)
+## 5. MCP TOOLS (22 total)
 
 ### Sprint 1 — Core fetch (7 tools)
 | Tool | Description |
@@ -266,6 +272,12 @@ vnstock-mcp/
 |---|---|
 | `send_telegram` | Send a text message to the configured Telegram group (HTML formatting, auto-truncates to 4096 chars) |
 
+### Sprint 5a — Prediction (2 tools)
+| Tool | Description |
+|---|---|
+| `predict_symbol` | Generate 5-day price forecast via TimesFM AI model (direction + confidence + quantiles) |
+| `get_predictions` | Read stored predictions from DB (no microservice call needed) |
+
 ---
 
 ## 6. WATCHLIST
@@ -282,7 +294,7 @@ watchlist.json path: `C:\Users\Tung Manh Do\Desktop\ATG\Trading Task\Sprint 1\vn
 
 ---
 
-## 7. SCHEDULER JOBS (5 jobs in scheduler.py)
+## 7. SCHEDULER JOBS (6 jobs in scheduler.py)
 
 | Job ID | Schedule | Function |
 |---|---|---|
@@ -290,6 +302,7 @@ watchlist.json path: `C:\Users\Tung Manh Do\Desktop\ATG\Trading Task\Sprint 1\vn
 | `warmup` | 14:55 ICT Mon–Fri | Pre-heat DB connection before EOD job |
 | `eod_fetch` | 15:00 ICT Mon–Fri | Fetch EOD prices + compute RSI/MACD signals |
 | `news_crawl` | 15:02 ICT Mon–Fri | Post-EOD news crawl from financial sites |
+| `prediction` | 15:05 ICT Mon–Fri | TimesFM batch predictions for watchlist (if enabled) |
 | `db_keepalive` | Every 30 min, all week | `SELECT 1` to keep TCP connection alive |
 
 `misfire_grace_time` = 3600s (so scheduler restart within 1 hour still fires EOD job)
@@ -307,6 +320,7 @@ watchlist.json path: `C:\Users\Tung Manh Do\Desktop\ATG\Trading Task\Sprint 1\vn
 | `scheduler_run` | 002_scheduler.sql | run_id, job_type, started_at, finished_at, status |
 | `ta_signals` | 003_signals.sql | symbol, signal_date, indicator, value, signal (BUY/SELL/NEUTRAL), UNIQUE(symbol, signal_date, indicator) |
 | `news_articles` | 004_news.sql | symbol (nullable), title, source_site, url (UNIQUE), published_at, fetched_at, summary, content, category, author |
+| `predictions` | 005_predictions.sql | symbol, prediction_date, target_date, horizon_day, predicted_close, quantile_10/50/90, direction, confidence, model_version |
 
 All tables owned by user `vnstock`. Each migration must end with:
 ```sql
@@ -357,6 +371,12 @@ NEWS_RETENTION_DAYS=30
 TELEGRAM_BOT_TOKEN=<your bot token from @BotFather>
 TELEGRAM_CHAT_ID=<group or user chat ID>
 TELEGRAM_ENABLED=true
+
+# TimesFM prediction service (Sprint 5a)
+TIMESFM_ENABLED=true
+TIMESFM_SERVICE_URL=http://localhost:8100
+TIMESFM_FORECAST_HORIZON=5
+TIMESFM_REQUEST_TIMEOUT=30
 ```
 
 Config constraints:
@@ -452,10 +472,11 @@ Insights().screener()
 | Dashboard | Artifact Dashboard | ✅ Done | — | dashboard_prompt.md (+ Trade Setups), CLAUDE.md, README.md, watchlist expanded to 32 |
 | S4a | Make it aware (News) | ✅ Done | — | modules/news.py, 004_news.sql, 3 MCP tools, news_crawl job, retention policy, force/persist fix, 38+12 tests |
 | S4b | Make it aware (Telegram) | ✅ Done | — | modules/alerter.py, send_telegram tool, httpx, 28 tests |
-| S5 | Make it solid | 📋 Planned | — | Docker, test coverage >80% all modules |
+| S5a | Make it predict (TimesFM) | ✅ Done | — | modules/predictor.py, timesfm-service/, 005_predictions.sql, 2 MCP tools, 32 tests |
+| S5b | Make it solid | 📋 Planned | — | Docker, test coverage >80% all modules |
 | S6 | Make it complete | 📋 Planned | — | 20+ tools, intraday, FX, macro, full README |
 
-**Total tests:** 249 across 10 test files (30+15+15+26+38+16+31+38+12+28)
+**Total tests:** 285 across 11 test files (30+15+15+26+38+16+31+42+12+28+32)
 
 ### Sprint 3 key technical decisions:
 - RSI(14) and MACD(12,26,9) implemented in pure pandas (not vnstock_ta directly) for reliability
@@ -474,10 +495,15 @@ Insights().screener()
 - `force=True` / `persist=False` params added to `compute_signals()` to fix stale signal bug
 - EOD job passes `force=True` → always overwrites; `analyze_symbol` passes `persist=False` → no DB pollution
 - Watchlist expanded from 18 → 32 symbols (added banking, bluechip, other sectors)
+- News crawler uses `Crawler` class (not `BatchCrawler`) with 4-phase approach: metadata → date sort → DB URL dedup → fetch details
+- `dayfirst=True` on `dateutil.parser.parse()` for Vietnamese DD/MM date format
 
 ### Sprint 4a bugs fixed:
 - Stale signals: `analyze_symbol` on-the-fly signals cached before 15:00 blocked EOD job from writing correct values → fixed with `force=True` in EOD, `persist=False` in on-the-fly
 - News articles accumulating without bound → fixed with retention policy (`NEWS_RETENTION_DAYS`)
+- `BatchCrawler` fetched oldest articles from sitemap (XML document order) → replaced with `Crawler` + date-descending sort
+- `BatchCrawler` used `temp_articles.csv` that persisted and blocked new URLs → replaced with DB-based URL dedup via `_get_existing_urls()`
+- `dateutil.parser.parse("10/04/2026")` interpreted as MM/DD (October 4) → fixed with `dayfirst=True` for Vietnamese DD/MM format
 
 ### Sprint 4b key decisions:
 - `httpx` chosen over `requests` for async-friendly HTTP client (Telegram Bot API)
@@ -486,8 +512,22 @@ Insights().screener()
 - `send_telegram` MCP tool delegates to `send_telegram_alert()` in `modules/alerter.py`
 - Config fields use empty-string defaults for token/chat_id (graceful skip when not configured)
 
+### Sprint 5a key decisions:
+- TimesFM microservice architecture: separate Python process with FastAPI at `localhost:8100`
+- `modules/predictor.py` is HTTP client only — no ML dependencies in MCP server
+- `predict_batch()` for scheduler bulk predictions, `predict_symbol()` for on-demand
+- Predictions stored in DB (`predictions` table) — `get_predictions` reads from DB without microservice call
+- Graceful degradation: if TimesFM service is down, tools return error dict instead of crashing
+- `analyze_symbol` enriched with prediction data from DB (no microservice call)
+
+### Dashboard prompt v2 key decisions:
+- 2-pass news selection in STEP 5: recency filter first (48h → 72h → 7d expansion), then importance ranking
+- STEP 10 mandatory rules: JS string escaping (`\"`, `\u201c`/`\u201d`) + HTML UTF-8 preservation (never `\uXXXX` in HTML)
+- Prevents Claude Desktop from converting Vietnamese HTML text to Unicode escapes (which render as literal `\u1EA5t`)
+
 ### Dashboard milestone completed:
 - `prompts/dashboard_prompt.md` — system prompt for HTML dashboard + Trade Setups section (Senior Trader persona, entry/SL/TP/R:R)
+- `prompts/aimts_dashboard_prompt_v2.md` — enhanced prompt v2 with strict output rules
 - `CLAUDE.md` — comprehensive project instructions added
 - `README.md` — full setup guide for new developers (English)
 - Watchlist expanded from 16 → 32 symbols
@@ -497,16 +537,17 @@ Insights().screener()
 ## 14. GIT STATE
 
 ```
-main branch:    Sprint 4a merged (commit 69b3a8d)
-develop branch: Sprint 4b done (commit e23d239) — ahead of main
+main branch:    Sprint 5a done (commit c33b812)
+develop branch: Same as main (c33b812) — in sync
 ```
 
 **Pending:**
 - [ ] Update `holidays.json` with 2027 data (log warning currently active)
 - [x] Upgrade Python to 3.14 (done — vnstock_news + scipy now available)
 - [x] Run migration 004_news.sql on production DB (done)
+- [x] Run migration 005_predictions.sql on production DB (done)
 - [x] Add lxml to requirements.txt (done)
-- [ ] Tag v0.4.0 — Sprint 4b done on develop, ready to tag after merge
+- [ ] Tag v0.4.0 and v0.5.0 — Sprint 5a done on develop, ready to tag
 
 **Branch strategy:**
 - `main` = live, working code. Never edit directly.
@@ -528,8 +569,8 @@ v0.1.0 → Sprint 1 MVP
 v0.2.0 → Sprint 2 (automation)
 v0.3.0 → Sprint 3 (RSI/MACD)
 v0.3.1 → Sprint 3 config improvements
-v0.4.0 → Sprint 4 (news + Telegram) ← S4b done, ready to tag
-v0.5.0 → Sprint 5 (Docker)
+v0.4.0 → Sprint 4 (news + Telegram) ← ready to tag
+v0.5.0 → Sprint 5 (prediction + Docker) ← S5a done, ready to tag
 v1.0.0 → Sprint 6 (complete)
 ```
 
@@ -563,8 +604,9 @@ v1.0.0 → Sprint 6 (complete)
 ```
 15:00 → scheduler: fetch EOD + compute signals
 15:02 → scheduler: crawl news for watchlist symbols
-15:05 → user opens Claude Desktop
-       → Claude synthesizes: price data + signals + news from DB
+15:05 → scheduler: TimesFM batch predictions (if enabled)
+After 15:05 → user opens Claude Desktop
+       → Claude synthesizes: price data + signals + news + predictions from DB
        → user reviews → approves → send_telegram tool fires
 ```
 
@@ -653,3 +695,7 @@ Before delivering any code, verify:
 | `pip install` hits wrong Python | Using bare pip | Always use full venv path |
 | vnstock_news import fails | scipy < 1.16.0, Python 3.10 | **Resolved** — Python upgraded to 3.14 |
 | Stale signals from on-the-fly compute | `analyze_symbol` caches signals before EOD → EOD skips recompute | `force=True` in EOD job, `persist=False` in on-the-fly |
+| BatchCrawler fetches oldest articles | Sitemap returns URLs in XML doc order, `head(N)` takes first N | **Resolved** — replaced with `Crawler` + date-descending sort |
+| `temp_articles.csv` blocks new URLs | BatchCrawler persists file and skips all existing URLs | **Resolved** — replaced with DB-based URL dedup via `_get_existing_urls()` |
+| Date format DD/MM swapped to MM/DD | `dateutil.parser.parse("10/04/2026")` defaults to US format | Fixed with `dayfirst=True` parameter |
+| Dashboard `\uXXXX` in HTML | Claude Desktop converts Vietnamese to Unicode escapes | Added mandatory rule: HTML must be plain UTF-8, `\uXXXX` only inside `<script>` |
