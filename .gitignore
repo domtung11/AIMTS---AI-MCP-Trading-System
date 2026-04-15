@@ -16,9 +16,10 @@ venv/
 data/
 logs/
 
-# IDE
+# IDE & local tool config
 .vscode/
 .idea/
+.claude/
 .DS_Store
 
 # Cloudflare
