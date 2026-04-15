@@ -1,0 +1,236 @@
+# Draw.io Style Guide — General Purpose
+> Version 1.0 · Copy style strings verbatim into `mxCell style=` attributes.  
+> Works for: architecture diagrams, flowcharts, sequence flows, system maps.
+
+---
+
+## Color Palette
+
+> Pick **one set** per diagram and use it consistently throughout. All sets follow the same 8-role structure — swap freely between sets without changing any other style rules.
+
+### Set A — Ocean (default)
+| Role | Fill | Stroke |
+|------|------|--------|
+| Primary | `#2D6A9F` | `#1A4F7A` |
+| Primary Dark | `#21618C` | `#154360` |
+| Success | `#27AE60` | `#1E8449` |
+| Error | `#E74C3C` | `#C0392B` |
+| Error Dark | `#922B21` | `#7B241C` |
+| Warning | `#F39C12` | `#D68910` |
+| Neutral | `#7F8C8D` | `#5D6D7E` |
+| Aggregator | `#D5E8D4` | `#82B366` |
+
+### Set B — Slate
+| Role | Fill | Stroke |
+|------|------|--------|
+| Primary | `#34495E` | `#1C2833` |
+| Primary Dark | `#212F3D` | `#17202A` |
+| Success | `#1ABC9C` | `#148F77` |
+| Error | `#E74C3C` | `#C0392B` |
+| Error Dark | `#922B21` | `#7B241C` |
+| Warning | `#F39C12` | `#D68910` |
+| Neutral | `#95A5A6` | `#717D7E` |
+| Aggregator | `#D1F2EB` | `#76D7C4` |
+
+### Set C — Violet
+| Role | Fill | Stroke |
+|------|------|--------|
+| Primary | `#6C3483` | `#4A235A` |
+| Primary Dark | `#4A235A` | `#2E1545` |
+| Success | `#27AE60` | `#1E8449` |
+| Error | `#CB4335` | `#A93226` |
+| Error Dark | `#7B241C` | `#641E16` |
+| Warning | `#CA6F1E` | `#A04000` |
+| Neutral | `#717D7E` | `#566573` |
+| Aggregator | `#E8DAEF` | `#A569BD` |
+
+### Set D — Teal
+| Role | Fill | Stroke |
+|------|------|--------|
+| Primary | `#0E7C7B` | `#095E5D` |
+| Primary Dark | `#095E5D` | `#053C3B` |
+| Success | `#2ECC71` | `#27AE60` |
+| Error | `#E74C3C` | `#C0392B` |
+| Error Dark | `#922B21` | `#7B241C` |
+| Warning | `#E67E22` | `#CA6F1E` |
+| Neutral | `#7F8C8D` | `#5D6D7E` |
+| Aggregator | `#D0ECE7` | `#76B7AC` |
+
+---
+
+### Role Definitions (apply to all sets)
+| Role | Usage |
+|------|-------|
+| Primary | Main process nodes, layer headers |
+| Primary Dark | Sub-process nodes, nested components |
+| Success | Completion, happy path, positive outcomes |
+| Error | Failure, alerts, untrusted / external zones |
+| Error Dark | Downstream failure nodes |
+| Warning | Decision points, caution states |
+| Neutral | Supporting nodes, infrastructure |
+| Aggregator | Fan-in / fan-out bus, data collector nodes |
+
+---
+
+## Node Shapes
+
+### Standard Process Node
+```
+rounded=1;arcSize=20;fillColor=#2D6A9F;fontColor=#ffffff;strokeColor=#1A4F7A;fontSize=12;fontStyle=1;
+```
+> Swap `fillColor` / `strokeColor` for any role color above.
+
+### Terminal (Start / End)
+```
+rounded=1;arcSize=50;fillColor=#2D6A9F;fontColor=#ffffff;strokeColor=#1A4F7A;fontSize=12;fontStyle=1;
+```
+
+### Decision Diamond
+```
+rhombus;fillColor=#F39C12;fontColor=#ffffff;strokeColor=#D68910;fontSize=11;fontStyle=1;
+```
+
+### Cylinder (Database / Storage / HSM)
+```
+shape=cylinder3;fillColor=#7F8C8D;fontColor=#ffffff;strokeColor=#5D6D7E;fontSize=11;fontStyle=1;
+```
+
+### Aggregator / Fan-in Bus
+```
+rounded=1;arcSize=20;fillColor=#D5E8D4;strokeColor=#82B366;fontSize=10;fontStyle=2;align=center;
+```
+
+### Parallelogram (Input / Output)
+```
+shape=parallelogram;fillColor=#2D6A9F;fontColor=#ffffff;strokeColor=#1A4F7A;fontSize=11;fontStyle=1;
+```
+
+---
+
+## Container (Swimlane) Styles
+
+### Default Layer Container (Blue)
+```
+swimlane;rounded=1;arcSize=5;startSize=30;fillColor=#EBF5FB;strokeColor=#2D6A9F;strokeWidth=2;fontStyle=1;fontSize=13;fontColor=#2D6A9F;
+```
+
+### Restricted / Security Boundary (Orange)
+```
+swimlane;rounded=1;arcSize=5;startSize=30;fillColor=#FEF9E7;strokeColor=#F39C12;strokeWidth=2;fontStyle=1;fontSize=13;fontColor=#7D6608;
+```
+
+### External / Untrusted Zone (Red)
+```
+swimlane;rounded=1;arcSize=5;startSize=30;fillColor=#F9EBEA;strokeColor=#E74C3C;strokeWidth=2;fontStyle=1;fontSize=13;fontColor=#922B21;
+```
+
+### Inner Sub-group (Light Red)
+```
+swimlane;rounded=1;arcSize=5;startSize=25;fillColor=#FDEDEC;strokeColor=#E74C3C;strokeWidth=1;fontStyle=1;fontSize=11;fontColor=#922B21;
+```
+
+### Neutral Sub-group (Grey)
+```
+swimlane;rounded=1;arcSize=5;startSize=25;fillColor=#F2F3F4;strokeColor=#7F8C8D;strokeWidth=1;fontStyle=1;fontSize=11;fontColor=#5D6D7E;
+```
+
+---
+
+## Connector (Edge) Styles
+
+> **Always include `jumpStyle=arc`** on every edge — this renders arc line-jumps at crossings instead of overlapping lines.
+
+### Primary Flow
+```
+edgeStyle=orthogonalEdgeStyle;jumpStyle=arc;rounded=1;strokeColor=#2D6A9F;strokeWidth=2;
+```
+
+### Success / Positive Path
+```
+edgeStyle=orthogonalEdgeStyle;jumpStyle=arc;rounded=1;strokeColor=#27AE60;strokeWidth=2;
+```
+
+### Error / Failure Path
+```
+edgeStyle=orthogonalEdgeStyle;jumpStyle=arc;rounded=1;strokeColor=#E74C3C;strokeWidth=2;
+```
+
+### Warning / Caution Path
+```
+edgeStyle=orthogonalEdgeStyle;jumpStyle=arc;rounded=1;strokeColor=#F39C12;strokeWidth=2;
+```
+
+### Async / Background Process (dashed blue)
+```
+edgeStyle=orthogonalEdgeStyle;jumpStyle=arc;rounded=1;strokeColor=#2D6A9F;strokeWidth=1.5;dashed=1;
+```
+
+### Feedback / Return Path (dashed green)
+```
+edgeStyle=orthogonalEdgeStyle;jumpStyle=arc;rounded=1;strokeColor=#27AE60;strokeWidth=1.5;dashed=1;
+```
+
+### Supporting / Infrastructure Link (dashed grey)
+```
+edgeStyle=orthogonalEdgeStyle;jumpStyle=arc;rounded=1;strokeColor=#7F8C8D;strokeWidth=1.5;dashed=1;
+```
+
+### Bidirectional Flow
+```
+edgeStyle=orthogonalEdgeStyle;jumpStyle=arc;rounded=1;strokeColor=#2D6A9F;strokeWidth=2;startArrow=block;startFill=1;endArrow=block;endFill=1;
+```
+
+---
+
+## Layout Rules
+
+| Situation | Rule |
+|-----------|------|
+| Process flows (> 5 nodes) | Left-to-right orientation |
+| Hierarchies / trees | Top-down orientation |
+| N → M connections (mesh) | Insert an **Aggregator Bus** node — reduce to N + M edges |
+| Long cross-layer arrows | Route along **outer canvas rails** (left or right edge) using waypoints |
+| Decision exits | Positive → left · Negative → right · Default → down |
+| Nesting | Max **2 levels** of swimlane nesting |
+
+---
+
+## Typography
+
+| Element | Size | Style |
+|---------|------|-------|
+| Container / layer title | 13px | Bold (`fontStyle=1`) |
+| Sub-container title | 11px | Bold |
+| Standard node label | 11–12px | Bold |
+| Aggregator / bus label | 10px | Italic (`fontStyle=2`) |
+| Edge label — primary | 10px | Bold |
+| Edge label — async | 9px | Italic |
+
+---
+
+## XML Rules
+
+| Issue | Rule |
+|-------|------|
+| Multi-line node labels | Use `&#xa;` for line breaks |
+| Ampersand | `&` → `&amp;` |
+| Less-than | `<` → `&lt;` |
+| Greater-than | `>` → `&gt;` |
+| Quotes in values | Use `&quot;` |
+
+---
+
+## Applying to a New Diagram
+
+1. Open **[drawio.com](https://drawio.com)** → new diagram
+2. Right-click any node → **Edit Style** → paste a node style string
+3. Drag nodes **inside** a swimlane boundary to make them children
+4. Right-click any edge → **Edit Style** → paste a connector string (always include `jumpStyle=arc`)
+5. Route feedback and infrastructure arrows along the outer canvas edge using waypoints:
+   ```xml
+   <Array as="points">
+     <mxPoint x="X1" y="Y1" />
+     <mxPoint x="X2" y="Y2" />
+   </Array>
+   ```
+6. Add edge labels by double-clicking the edge midpoint
