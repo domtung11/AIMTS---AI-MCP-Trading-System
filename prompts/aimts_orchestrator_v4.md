@@ -147,32 +147,94 @@ ERROR HANDLING:
 ## SECTION 3 — SCORING FORMULA (AUTHORITATIVE)
 
 > **This formula is authoritative. The orchestrator recomputes score for every symbol. Agent-provided scores are discarded.**
+> **Max possible score: 100.** Weight distribution: RSI 25%, MACD 15%, Prediction 45%, Alignment 15%.
 
 ```
-score = abs(rsi_value - 50) * 2
+# ── A: RSI Extremity (0–25 pts) ──────────────────────────────────
+rsi_score = abs(rsi_value - 50) * 0.5
 
+# ── B: MACD Crossover (0–15 pts) ─────────────────────────────────
 if macd_label in ("BULLISH_CROSS", "BEARISH_CROSS"):
-    score = score + 20
+    macd_score = 15
+else:
+    macd_score = 0
 
+# ── C: Prediction Composite (0–45 pts) ───────────────────────────
+if pred_direction is null or pred_direction == "NEUTRAL" or pred_change_pct is null:
+    pred_score = 0
+else:
+    # C1 — Confidence-weighted magnitude (0–25 pts)
+    capped_move = min(abs(pred_change_pct), 5.0)
+    c1 = capped_move * (pred_confidence / 100) * 5
+
+    # C2 — Forecast precision (0–10 pts)
+    if pred_range_low is not null and pred_range_high is not null and close > 0:
+        ci_spread_pct = (pred_range_high - pred_range_low) / close * 100
+        c2 = min(max(0, 10 - ci_spread_pct), 10)
+    else:
+        c2 = 0
+
+    # C3 — Confidence floor (0–10 pts)
+    c3 = pred_confidence * 0.1
+
+    pred_score = min(c1 + c2 + c3, 45)
+
+# ── D: Signal Alignment Bonus (0–15 pts) ─────────────────────────
+alignment_score = 0
 if pred_direction is not null and pred_direction != "NEUTRAL":
-    score = score + (pred_confidence * 0.3)
+    rsi_agrees = (pred_direction == "BULLISH" and rsi_value < 40) or
+                 (pred_direction == "BEARISH" and rsi_value > 60)
+    macd_agrees = (pred_direction == "BULLISH" and macd_label == "BULLISH_CROSS") or
+                  (pred_direction == "BEARISH" and macd_label == "BEARISH_CROSS")
+
+    if rsi_agrees and macd_agrees:
+        alignment_score = 15
+    elif rsi_agrees or macd_agrees:
+        alignment_score = 8
+
+# ── FINAL ─────────────────────────────────────────────────────────
+score = min(rsi_score + macd_score + pred_score + alignment_score, 100)
+score = round(score, 2)
 ```
 
 **Worked examples:**
-- VCB: rsi_value=65.25, macd_label="BULLISH_CROSS", pred_direction="BULLISH", pred_confidence=72.5
-  -> step 1: abs(65.25 - 50) * 2 = 30.50
-  -> step 2: macd qualifies -> 30.50 + 20 = 50.50
-  -> step 3: prediction qualifies -> 50.50 + (72.5 * 0.3) = **72.25**
 
-- HPG: rsi_value=50.00, macd_label="NEUTRAL", pred_direction=null
-  -> step 1: abs(50.00 - 50) * 2 = 0.00
-  -> step 2: macd does not qualify -> 0.00
-  -> step 3: pred_direction is null -> no bonus -> **0.00**
+- VCB: rsi_value=32.50, macd_label="BULLISH_CROSS", pred_direction="BULLISH", pred_confidence=85.0, pred_change_pct=3.20, pred_range_low=92000, pred_range_high=98000, close=95000
+  -> A: abs(32.50 - 50) * 0.5 = 8.75
+  -> B: macd qualifies -> 15
+  -> C: c1 = min(3.20, 5.0) * (85.0/100) * 5 = 13.60
+        c2 = 10 - (98000-92000)/95000*100 = 10 - 6.32 = 3.68
+        c3 = 85.0 * 0.1 = 8.50
+        pred_score = min(25.78, 45) = 25.78
+  -> D: rsi=32.50 < 40 agrees, macd=BULLISH_CROSS agrees -> 15
+  -> score = min(8.75 + 15 + 25.78 + 15, 100) = **64.53**
 
-- FPT: rsi_value=35.00, macd_label="BULLISH_CROSS", pred_direction="NEUTRAL", pred_confidence=45.0
-  -> step 1: abs(35.00 - 50) * 2 = 30.00
-  -> step 2: macd qualifies -> 30.00 + 20 = 50.00
-  -> step 3: pred_direction is NEUTRAL -> no bonus -> **50.00**
+- MWG: rsi_value=52.00, macd_label="NEUTRAL", pred_direction="BULLISH", pred_confidence=60.0, pred_change_pct=0.30, pred_range_low=55000, pred_range_high=62000, close=57000
+  -> A: abs(52.00 - 50) * 0.5 = 1.00
+  -> B: macd does not qualify -> 0
+  -> C: c1 = min(0.30, 5.0) * (60.0/100) * 5 = 0.90
+        c2 = 10 - (62000-55000)/57000*100 = 10 - 12.28 = 0 (clamped)
+        c3 = 60.0 * 0.1 = 6.00
+        pred_score = min(6.90, 45) = 6.90
+  -> D: rsi=52.00 not < 40, macd=NEUTRAL -> 0
+  -> score = min(1.00 + 0 + 6.90 + 0, 100) = **7.90**
+
+- HPG: rsi_value=28.00, macd_label="BULLISH_CROSS", pred_direction=null
+  -> A: abs(28.00 - 50) * 0.5 = 11.00
+  -> B: macd qualifies -> 15
+  -> C: pred_direction is null -> 0
+  -> D: pred_direction is null -> 0
+  -> score = min(11.00 + 15 + 0 + 0, 100) = **26.00**
+
+- FPT: rsi_value=48.00, macd_label="NEUTRAL", pred_direction="BULLISH", pred_confidence=90.0, pred_change_pct=4.50, pred_range_low=143000, pred_range_high=149000, close=145000
+  -> A: abs(48.00 - 50) * 0.5 = 1.00
+  -> B: macd does not qualify -> 0
+  -> C: c1 = min(4.50, 5.0) * (90.0/100) * 5 = 20.25
+        c2 = 10 - (149000-143000)/145000*100 = 10 - 4.14 = 5.86
+        c3 = 90.0 * 0.1 = 9.00
+        pred_score = min(35.11, 45) = 35.11
+  -> D: rsi=48.00 not < 40 -> 0
+  -> score = min(1.00 + 0 + 35.11 + 0, 100) = **36.11**
 
 Sort all symbols by `score` descending. Errored symbols go at the end with `score: null`.
 
