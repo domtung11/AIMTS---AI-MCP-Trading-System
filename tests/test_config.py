@@ -42,7 +42,7 @@ class TestConfigNewFormat:
 
     def test_scheduler_eod_time_default(self):
         from config import get_settings
-        assert get_settings().scheduler_eod_time == "15:00"
+        assert get_settings().scheduler_eod_time == "15:15"
 
     def test_scheduler_cache_clear_time_default(self):
         from config import get_settings
@@ -75,7 +75,7 @@ class TestConfigTimeParsing:
     def test_eod_time_parses_to_correct_minute(self):
         from config import get_settings
         minute = int(get_settings().scheduler_eod_time.split(":")[1])
-        assert minute == 0
+        assert minute == 15
 
     def test_cache_clear_time_parses_to_correct_hour(self):
         from config import get_settings

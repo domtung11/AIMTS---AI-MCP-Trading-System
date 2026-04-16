@@ -279,8 +279,8 @@ class TestWarmupJobRegistration:
         jobs = {j.id: j for j in test_scheduler.get_jobs()}
         assert jobs["warmup"].misfire_grace_time == 120
 
-    def test_default_warmup_time_is_1455(self):
-        """With default settings (EOD=15:00), warm-up runs at 14:55."""
+    def test_default_warmup_time_is_1510(self):
+        """With settings (EOD=15:15), warm-up runs at 15:10."""
         from config import get_settings
         s = get_settings()
         warmup_hour = int(s.scheduler_eod_time.split(":")[0])
@@ -288,5 +288,5 @@ class TestWarmupJobRegistration:
         if warmup_minute < 0:
             warmup_minute += 60
             warmup_hour -= 1
-        assert warmup_hour == 14
-        assert warmup_minute == 55
+        assert warmup_hour == 15
+        assert warmup_minute == 10
