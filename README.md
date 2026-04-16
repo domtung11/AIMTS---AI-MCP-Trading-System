@@ -79,7 +79,7 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 │                    └──────────────────┘                         │
 └─────────────────────────────────────────────────────────────────┘
                               │
-              ┌───────────────┘  (after 15:02)
+              ┌───────────────┘  (after 15:05)
               ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │                 USER + CLAUDE DESKTOP                           │
@@ -169,10 +169,16 @@ vnstock-mcp/
 ├── .env                       # ⚠️ NOT committed — contains real secrets
 │
 ├── prompts/
-│   ├── dashboard_prompt.md    # Claude Desktop system prompt for HTML dashboard generation
-│   │                          # Includes Trade Setups section (Senior Trader persona,
-│   │                          # entry/SL/TP/R:R ratio, conviction score 1-10)
-│   └── aimts_dashboard_prompt_v2.md # Enhanced dashboard prompt v2 — improved execution fidelity
+│   ├── aimts_dashboard_prompt_v2.md  # Enhanced dashboard prompt v2 — improved execution fidelity
+│   ├── aimts_orchestrator_v4.md      # Multi-agent orchestrator for parallel dashboard generation
+│   └── archive/                      # Older prompt versions for reference
+│       ├── dashboard_prompt.md
+│       ├── dashboard_generation_with_subAgent_verification_prompt.md
+│       └── aimts_orchestrator_v3.md
+│
+├── docs/
+│   ├── aimts_overview_for_non-technical-audience.md  # Business overview for CEO/stakeholders
+│   └── visuals/                                       # Workflow diagrams and style guides
 │
 ├── timesfm-service/           # TimesFM prediction microservice (Sprint 5a)
 │   ├── main.py                # FastAPI app at localhost:8100
@@ -820,7 +826,7 @@ remove: remove: deprecated TCBS screener call
 | `v0.3.0` | Sprint 3 — RSI + MACD signals | ✅ Tagged |
 | `v0.3.1` | Sprint 3 — Unified config + DB keepalive + test_config.py | ✅ Tagged on `main` |
 | `v0.4.0` | Sprint 4 — News + Telegram | ✅ Complete (ready to tag) |
-| `v0.5.0` | Sprint 5 — TimesFM prediction + Docker + CI | 📋 Planned |
+| `v0.5.0` | Sprint 5 — TimesFM prediction + Docker + CI | 🔧 S5a done, S5b planned |
 | `v1.0.0` | Sprint 6 — Full product | 📋 Planned |
 
 ---

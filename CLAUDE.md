@@ -173,6 +173,7 @@ vnstock-mcp/
 ├── scheduler.py           # Standalone APScheduler process (6 jobs)
 ├── config.py              # pydantic-settings, loads from .env
 ├── conftest.py            # pytest path fix: sys.path.insert(0, ...) for Windows
+├── start_with_timesfm.py  # Launcher: starts TimesFM service + MCP server together
 ├── watchlist.json         # 32 symbols (see Section 6)
 ├── holidays.json          # Vietnam public holidays (needs 2027 data update)
 ├── requirements.txt       # All public package dependencies
@@ -180,20 +181,24 @@ vnstock-mcp/
 ├── .env                   # Secrets — NEVER hardcode; no defaults in config.py
 ├── .env.template          # Template for new machines
 ├── prompts/
-│   ├── dashboard_prompt.md # Claude Desktop system prompt for HTML dashboard generation
-│   │                      # Includes Trade Setups section (Senior Trader persona,
-│   │                      # entry/SL/TP/R:R ratio, conviction score 1-10)
-│   └── aimts_dashboard_prompt_v2.md # Enhanced dashboard prompt v2 — improved execution fidelity
+│   ├── aimts_dashboard_prompt_v2.md  # Enhanced dashboard prompt v2 — improved execution fidelity
+│   ├── aimts_orchestrator_v4.md      # Multi-agent orchestrator for parallel dashboard generation
+│   └── archive/                      # Older prompt versions for reference
+│       ├── dashboard_prompt.md
+│       ├── dashboard_generation_with_subAgent_verification_prompt.md
+│       └── aimts_orchestrator_v3.md
+├── docs/
+│   ├── aimts_overview_for_non-technical-audience.md  # Business overview for CEO/stakeholders
+│   └── visuals/                                       # Workflow diagrams and style guides
 ├── logs/
 │   └── scheduler.log      # Rotating 5MB×3, English only
 ├── migrations/
 │   ├── 001_init.sql       # price_history + fetch_log tables
 │   ├── 002_scheduler.sql  # scheduler_run table
-│   ├── 003_signals.sql    # ta_signals table
+│   ├── 003_signals.sql    # signals table
 │   ├── 004_news.sql       # news_articles table
 │   └── 005_predictions.sql # predictions table (Sprint 5a)
 ├── modules/
-│   ├── __init__.py
 │   ├── auth.py            # register_vnstock(), get_db_connection(), ping_db(), init_db()
 │   ├── fetcher.py         # Vnstock API wrappers (source= mandatory)
 │   ├── storage.py         # PostgreSQL upsert + query + fetch_ohlcv()
@@ -212,6 +217,11 @@ vnstock-mcp/
 │   │                      # send_message() + send_telegram_alert(), 4096-char truncation
 │   └── predictor.py       # TimesFM microservice HTTP client (Sprint 5a)
 │                          # predict_symbol(), predict_batch(), _store_predictions()
+├── timesfm-service/       # TimesFM prediction microservice (Sprint 5a)
+│   ├── main.py            # FastAPI app at localhost:8100
+│   ├── config.py          # Service configuration (model, device, thresholds)
+│   ├── model.py           # TimesFM wrapper (singleton, GPU/CPU)
+│   └── requirements.txt   # ML dependencies (timesfm, torch, etc.)
 └── tests/
     ├── test_sprint1.py        # 30 tests (Sprint 1 tools)
     ├── test_sprint2.py        # 15 tests (scheduler + watchlist + holiday)
@@ -315,10 +325,10 @@ watchlist.json path: `C:\Users\Tung Manh Do\Desktop\ATG\Trading Task\Sprint 1\vn
 
 | Table | Migration | Key Fields |
 |---|---|---|
-| `price_history` | 001_init.sql | symbol, time (timestamptz), open, high, low, close, volume, source |
-| `fetch_log` | 001_init.sql | job_id, symbol, data_type, fetched_at, row_count, status, error_msg |
-| `scheduler_run` | 002_scheduler.sql | run_id, job_type, started_at, finished_at, status |
-| `ta_signals` | 003_signals.sql | symbol, signal_date, indicator, value, signal (BUY/SELL/NEUTRAL), UNIQUE(symbol, signal_date, indicator) |
+| `price_history` | 001_init.sql | symbol, time (timestamptz), open, high, low, close, volume, source, created_at |
+| `fetch_log` | 001_init.sql | id, symbol, fetched_at, status, rows_inserted, error_message, source, duration_ms |
+| `scheduler_run` | 002_scheduler.sql | id, run_at, triggered_by, symbols_total, symbols_success, symbols_failed, duration_ms, status, error_message |
+| `signals` | 003_signals.sql | symbol, signal_date, indicator, value, signal_label (OVERBOUGHT/OVERSOLD/BULLISH_CROSS/BEARISH_CROSS/NEUTRAL), UNIQUE(symbol, signal_date, indicator) |
 | `news_articles` | 004_news.sql | symbol (nullable), title, source_site, url (UNIQUE), published_at, fetched_at, summary, content, category, author |
 | `predictions` | 005_predictions.sql | symbol, prediction_date, target_date, horizon_day, predicted_close, quantile_10/50/90, direction, confidence, model_version |
 
@@ -405,7 +415,7 @@ Two separate in-process RAM caches (both in `server.py` / `analyst.py`):
 - Cleared via `clear_ohlcv_cache(symbol="")` (empty string clears all)
 
 **DB stale-check (in `compute_signals`):**
-- Checks `ta_signals` table for today's signals before recomputing
+- Checks `signals` table for today's signals before recomputing
 - If today's signals exist → return from DB immediately (no recompute)
 - `force=True` (used by EOD job) bypasses this check and always recomputes
 - `persist=False` (used by `analyze_symbol` on-the-fly) skips DB upsert to avoid polluting the signals table with incomplete data
@@ -481,7 +491,7 @@ Insights().screener()
 ### Sprint 3 key technical decisions:
 - RSI(14) and MACD(12,26,9) implemented in pure pandas (not vnstock_ta directly) for reliability
 - Thresholds: RSI > 70 = overbought, RSI < 30 = oversold, MACD crossover detection
-- `ta_signals` table has `UNIQUE(symbol, signal_date, indicator)` for upsert
+- `signals` table has `UNIQUE(symbol, signal_date, indicator)` for upsert
 
 ### Sprint 3 bugs fixed:
 - RSI returning NaN for perfectly trending series → fixed in pandas calculation
@@ -537,8 +547,8 @@ Insights().screener()
 ## 14. GIT STATE
 
 ```
-main branch:    Sprint 5a done (commit c33b812)
-develop branch: Same as main (c33b812) — in sync
+main branch:    Sprint 5a synced (commit 032befd)
+develop branch: Ahead of main (commit e120856) — docs + scoring formula + prompt reorganization
 ```
 
 **Pending:**
