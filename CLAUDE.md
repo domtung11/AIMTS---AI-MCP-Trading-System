@@ -1,8 +1,8 @@
 # AIMTS — AI MCP Trading System
 **Developer:** Tùng (Đỗ Mạnh Tùng) | **CEO / Project Owner:** Vũ Quang Thụy (ATG)
-**Current version:** v0.5.0-dev (Sprint 5a — TimesFM prediction) | Dashboard milestone done
-**Next:** Sprint 5b — Docker + CI
-**Last updated:** 2026-04-14
+**Current version:** v0.6.0-dev (Sprint 6a — Foreign Flow) | Dashboard milestone done
+**Next:** Sprint 5b — Docker + CI / Sprint 6b — Volume Confirmation
+**Last updated:** 2026-04-16
 
 ---
 
@@ -10,14 +10,18 @@
 
 AIMTS is a Vietnamese stock market AI assistant built on top of the Model Context Protocol (MCP). Claude Desktop acts as the "brain" — it calls MCP tools to fetch data, compute signals, and synthesize analysis. The system runs locally on a Windows 11 machine with a PostgreSQL database.
 
-**Approved architecture:** Human-in-the-loop hybrid (Direction 1). The scheduler runs automatically at 15:00 ICT, but Claude Desktop does NOT auto-push reports. The user reviews Claude's synthesis and manually approves before sending to Telegram.
+**Approved architecture:** Human-in-the-loop hybrid (Direction 1). The scheduler runs automatically at `SCHEDULER_EOD_TIME` (default 15:00 ICT, deployment 15:15), but Claude Desktop does NOT auto-push reports. The user reviews Claude's synthesis and manually approves before sending to Telegram.
 
-**End-state vision (Sprint 4 completion):**
+**End-state vision (Sprint 6a):**
 ```
-scheduler.py fetches EOD at 15:00
+scheduler.py:
+  → gap-fill: check last 7 days, backfill any missing data
+  → fetch today's EOD prices for all symbols
   → compute RSI/MACD signals
+  → fetch foreign flow (khối ngoại)
   → crawl news (vnstock_news)
-  → user opens Claude Desktop after 15:00
+  → run TimesFM AI predictions (if enabled)
+  → user opens Claude Desktop after all jobs complete
   → Claude synthesizes analysis from DB
   → user approves → send_telegram tool pushes report to Telegram group
 ```
@@ -169,7 +173,7 @@ from modules.fetcher import fetch_price_history_data
 
 ```
 vnstock-mcp/
-├── server.py              # FastMCP server, 22 MCP tools, STDIO transport
+├── server.py              # FastMCP server, 24 MCP tools, STDIO transport
 ├── scheduler.py           # Standalone APScheduler process (6 jobs)
 ├── config.py              # pydantic-settings, loads from .env
 ├── conftest.py            # pytest path fix: sys.path.insert(0, ...) for Windows
@@ -183,6 +187,7 @@ vnstock-mcp/
 ├── prompts/
 │   ├── aimts_dashboard_prompt_v2.md  # Enhanced dashboard prompt v2 — improved execution fidelity
 │   ├── aimts_orchestrator_v4.md      # Multi-agent orchestrator for parallel dashboard generation
+│   ├── manual_prompts.md             # Manual prompt templates for daily analysis
 │   └── archive/                      # Older prompt versions for reference
 │       ├── dashboard_prompt.md
 │       ├── dashboard_generation_with_subAgent_verification_prompt.md
@@ -190,21 +195,32 @@ vnstock-mcp/
 ├── docs/
 │   ├── aimts_overview_for_non-technical-audience.md  # Business overview for CEO/stakeholders
 │   └── visuals/                                       # Workflow diagrams and style guides
+│       ├── trader-workflow.jpg
+│       └── trader_workflow.drawio
 ├── logs/
-│   └── scheduler.log      # Rotating 5MB×3, English only
+│   ├── scheduler.log      # Rotating 5MB×3, English only
+│   └── timesfm.log        # TimesFM service log (from start_with_timesfm.py)
 ├── migrations/
 │   ├── 001_init.sql       # price_history + fetch_log tables
 │   ├── 002_scheduler.sql  # scheduler_run table
 │   ├── 003_signals.sql    # signals table
 │   ├── 004_news.sql       # news_articles table
-│   └── 005_predictions.sql # predictions table (Sprint 5a)
+│   ├── 005_predictions.sql # predictions table (Sprint 5a)
+│   └── 006_foreign_flow.sql # foreign_flow table (Sprint 6a)
 ├── modules/
 │   ├── auth.py            # register_vnstock(), get_db_connection(), ping_db(), init_db()
 │   ├── fetcher.py         # Vnstock API wrappers (source= mandatory)
+│   │                      # fetch_price_history(), fetch_company_info(),
+│   │                      # fetch_financial_report(), fetch_price_board(),
+│   │                      # fetch_foreign_trade() (with vnstock_data v3.0.1 bug workaround)
 │   ├── storage.py         # PostgreSQL upsert + query + fetch_ohlcv()
+│   │                      # + get_existing_price_dates() for gap detection
 │   ├── watchlist.py       # CRUD for watchlist.json
-│   ├── holiday.py         # is_trading_day() — reads holidays.json
+│   ├── holiday.py         # is_trading_day(), get_trading_days(), get_upcoming_holidays()
 │   ├── eod_job.py         # run_eod_job() — SINGLE SOURCE OF TRUTH for EOD logic
+│   │                      # Gap-fill: _detect_gaps() + _fill_gaps() (GAP_LOOKBACK_DAYS=7)
+│   │                      # Retry: _fetch_one() with 3 attempts, backoff 5s → 10s → 20s
+│   │                      # Symbol onboarding: _onboard_symbol() in server.py
 │   ├── analyst.py         # RSI(14) + MACD(12,26,9) + 2-layer cache
 │   │                      # compute_signals(force=, persist=):
 │   │                      #   force=True → skip DB cache, recompute (EOD job)
@@ -215,8 +231,12 @@ vnstock-mcp/
 │   │                      # Uses dayfirst=True for Vietnamese DD/MM date parsing
 │   ├── alerter.py         # Telegram Bot API integration via httpx
 │   │                      # send_message() + send_telegram_alert(), 4096-char truncation
-│   └── predictor.py       # TimesFM microservice HTTP client (Sprint 5a)
-│                          # predict_symbol(), predict_batch(), _store_predictions()
+│   ├── predictor.py       # TimesFM microservice HTTP client (Sprint 5a)
+│   │                      # predict_symbol(), predict_batch(), _store_predictions()
+│   └── foreign_flow.py    # Foreign Flow (Khoi Ngoai) module (Sprint 6a)
+│                          # fetch_and_store(), compute_flow_signals(), get_latest_flow()
+│                          # fetch_flow_batch() for EOD job, enhanced metrics:
+│                          #   room_pct, foreign_pct, relative_mag
 ├── timesfm-service/       # TimesFM prediction microservice (Sprint 5a)
 │   ├── main.py            # FastAPI app at localhost:8100
 │   ├── config.py          # Service configuration (model, device, thresholds)
@@ -233,14 +253,16 @@ vnstock-mcp/
     ├── test_sprint4_news.py   # 42 tests (news Crawler + MCP tools + retention + URL dedup)
     ├── test_signal_fix.py     # 12 tests (force/persist params, stale signal fix)
     ├── test_sprint4_telegram.py # 28 tests (Telegram alerter, config, truncation)
-    └── test_sprint5_prediction.py # 32 tests (TimesFM predictor, MCP tools, config)
+    ├── test_sprint5_prediction.py # 32 tests (TimesFM predictor, MCP tools, config)
+    ├── test_foreign_flow.py   # 46 tests (foreign flow signals, enhanced metrics, MCP tools, EOD)
+    └── test_gap_fill.py       # 15 tests (gap detection, fill, onboarding)
 ```
 
 **Key design principle:** `eod_job.py` is the single source of truth for EOD fetch logic. Both `scheduler.py` (automated) and `trigger_eod_fetch` MCP tool (manual) call `run_eod_job()` from here. Never duplicate fetch logic.
 
 ---
 
-## 5. MCP TOOLS (22 total)
+## 5. MCP TOOLS (24 total)
 
 ### Sprint 1 — Core fetch (7 tools)
 | Tool | Description |
@@ -256,7 +278,7 @@ vnstock-mcp/
 ### Sprint 2 — Automation (4 tools)
 | Tool | Description |
 |---|---|
-| `add_to_watchlist` | Add symbol to watchlist.json |
+| `add_to_watchlist` | Add symbol to watchlist.json. Auto-onboards new symbols: fetches ~1100d price history + 100d foreign flow + initial RSI/MACD signals |
 | `remove_from_watchlist` | Remove symbol from watchlist.json |
 | `trigger_eod_fetch` | Manually trigger EOD job (force=True bypasses trading day check) |
 | `get_scheduler_status` | Status of APScheduler jobs |
@@ -288,6 +310,12 @@ vnstock-mcp/
 | `predict_symbol` | Generate 5-day price forecast via TimesFM AI model (direction + confidence + quantiles) |
 | `get_predictions` | Read stored predictions from DB (no microservice call needed) |
 
+### Sprint 6a — Foreign Flow (2 tools)
+| Tool | Description |
+|---|---|
+| `get_foreign_flow` | Get foreign flow data for a symbol (days=30 default), includes signal labels + enhanced metrics |
+| `fetch_foreign_flow_history` | Fetch and store historical foreign flow data from vnstock API + compute signals |
+
 ---
 
 ## 6. WATCHLIST
@@ -306,16 +334,16 @@ watchlist.json path: `C:\Users\Tung Manh Do\Desktop\ATG\Trading Task\Sprint 1\vn
 
 ## 7. SCHEDULER JOBS (6 jobs in scheduler.py)
 
-| Job ID | Schedule | Function |
-|---|---|---|
-| `cache_clear` | 09:00 ICT Mon–Fri | Clear analyst RAM cache before trading day |
-| `warmup` | 14:55 ICT Mon–Fri | Pre-heat DB connection before EOD job |
-| `eod_fetch` | 15:00 ICT Mon–Fri | Fetch EOD prices + compute RSI/MACD signals |
-| `news_crawl` | 15:02 ICT Mon–Fri | Post-EOD news crawl from financial sites |
-| `prediction` | 15:05 ICT Mon–Fri | TimesFM batch predictions for watchlist (if enabled) |
-| `db_keepalive` | Every 30 min, all week | `SELECT 1` to keep TCP connection alive |
+All job times derive from `SCHEDULER_EOD_TIME` (default `15:00`, deployment `15:15`). Warmup = EOD-5min, news = EOD+2min, prediction = EOD+5min.
 
-`misfire_grace_time` = 3600s (so scheduler restart within 1 hour still fires EOD job)
+| Job ID | Schedule | Function | misfire_grace_time |
+|---|---|---|---|
+| `cache_clear` | `SCHEDULER_CACHE_CLEAR_TIME` (09:00) Mon–Fri | Clear analyst RAM cache before trading day | 3600s |
+| `warmup` | EOD_TIME - 5min Mon–Fri | Pre-heat DB connection before EOD job | 120s |
+| `eod_fetch` | `SCHEDULER_EOD_TIME` Mon–Fri | Gap-fill + EOD fetch + signals + foreign flow + predictions | 3600s |
+| `news_crawl` | EOD_TIME + 2min Mon–Fri | Post-EOD news crawl from financial sites | 3600s |
+| `prediction` | EOD_TIME + 5min Mon–Fri | TimesFM batch predictions for watchlist (if `TIMESFM_ENABLED`) | 3600s |
+| `db_keepalive` | Every `DB_KEEPALIVE_INTERVAL_MINUTES` (30 min), all week | `SELECT 1` to keep TCP connection alive (if interval > 0) | 60s |
 
 ---
 
@@ -331,6 +359,7 @@ watchlist.json path: `C:\Users\Tung Manh Do\Desktop\ATG\Trading Task\Sprint 1\vn
 | `signals` | 003_signals.sql | symbol, signal_date, indicator, value, signal_label (OVERBOUGHT/OVERSOLD/BULLISH_CROSS/BEARISH_CROSS/NEUTRAL), UNIQUE(symbol, signal_date, indicator) |
 | `news_articles` | 004_news.sql | symbol (nullable), title, source_site, url (UNIQUE), published_at, fetched_at, summary, content, category, author |
 | `predictions` | 005_predictions.sql | symbol, prediction_date, target_date, horizon_day, predicted_close, quantile_10/50/90, direction, confidence, model_version |
+| `foreign_flow` | 006_foreign_flow.sql | symbol, flow_date, buy/sell_volume/value, net_volume/value, room_remaining/total/pct, foreign_pct, relative_mag, signal_label, streak_days |
 
 All tables owned by user `vnstock`. Each migration must end with:
 ```sql
@@ -387,6 +416,9 @@ TIMESFM_ENABLED=true
 TIMESFM_SERVICE_URL=http://localhost:8100
 TIMESFM_FORECAST_HORIZON=5
 TIMESFM_REQUEST_TIMEOUT=30
+
+# Foreign Flow (Sprint 6a)
+FOREIGN_FLOW_ENABLED=true
 ```
 
 Config constraints:
@@ -400,7 +432,8 @@ Config constraints:
 
 ## 10. CACHE ARCHITECTURE
 
-Two separate in-process RAM caches (both in `server.py` / `analyst.py`):
+Two separate in-process RAM caches (both in `server.py` / `analyst.py`).
+Note: Foreign flow module has **no RAM cache** — DB-only storage, data accessed infrequently.
 
 **Analyst cache (`_price_cache` in `analyst.py`):**
 - Activates only during the ~few minutes the EOD job runs at 15:00
@@ -428,12 +461,17 @@ Two separate in-process RAM caches (both in `server.py` / `analyst.py`):
 `run_eod_job()` flow:
 1. Check `is_trading_day()` from `holiday.py` (skips weekends + Vietnamese holidays)
 2. Load watchlist from `watchlist.json`
-3. For each symbol: `_fetch_one()` with retry logic
-4. Retry: 3 attempts, backoff 5s → 10s → 20s
-5. After fetch: call `compute_signals(force=True)` in `analyst.py` (overwrites stale signals)
-6. Log everything to `fetch_log` table
+3. **Gap detection + fill:** `_detect_gaps()` checks last 7 calendar days for missing data, `_fill_gaps()` backfills any gaps (non-critical, wrapped in try/except)
+4. Fetch today's data: pipeline (vnstock_pipeline, Gold) with fallback to sequential `_fetch_one()` per symbol
+5. Retry: 3 attempts per symbol, backoff 5s → 10s → 20s
+6. Compute signals: `compute_signals(force=True)` in `analyst.py` (overwrites stale signals)
+7. Fetch foreign flow: `fetch_flow_batch()` from `foreign_flow.py` (if `FOREIGN_FLOW_ENABLED`)
+8. TimesFM predictions: `predict_batch()` from `predictor.py` (if `TIMESFM_ENABLED`)
+9. Log to `fetch_log` + `scheduler_run` tables
 
 `force=True` parameter on `trigger_eod_fetch` MCP tool bypasses trading day check.
+
+**Symbol onboarding** (`_onboard_symbol()` in `server.py`): when `add_to_watchlist()` adds a new symbol (status="added"), it auto-fetches ~1100 days of price history (for TimesFM), 100 days of foreign flow, and computes initial RSI/MACD signals.
 
 ---
 
@@ -484,9 +522,10 @@ Insights().screener()
 | S4b | Make it aware (Telegram) | ✅ Done | — | modules/alerter.py, send_telegram tool, httpx, 28 tests |
 | S5a | Make it predict (TimesFM) | ✅ Done | — | modules/predictor.py, timesfm-service/, 005_predictions.sql, 2 MCP tools, 32 tests |
 | S5b | Make it solid | 📋 Planned | — | Docker, test coverage >80% all modules |
-| S6 | Make it complete | 📋 Planned | — | 20+ tools, intraday, FX, macro, full README |
+| S6a | Track foreign flow | ✅ Done | — | modules/foreign_flow.py, 006_foreign_flow.sql, 2 MCP tools, scoring rebalance (5-component), gap-fill + symbol onboarding, 46+15 tests |
+| S6b | Make it complete | 📋 Planned | — | Volume confirmation, intraday, FX, macro, full README |
 
-**Total tests:** 285 across 11 test files (30+15+15+26+38+16+31+42+12+28+32)
+**Total tests:** 346 across 13 test files (30+15+15+26+38+16+31+42+12+28+32+46+15)
 
 ### Sprint 3 key technical decisions:
 - RSI(14) and MACD(12,26,9) implemented in pure pandas (not vnstock_ta directly) for reliability
@@ -530,6 +569,24 @@ Insights().screener()
 - Graceful degradation: if TimesFM service is down, tools return error dict instead of crashing
 - `analyze_symbol` enriched with prediction data from DB (no microservice call)
 
+### Sprint 6a key decisions:
+- `Trading.foreign_trade()` from vnstock_data as data source (VCI/CAFEF, not KBS)
+- Separate `foreign_flow` table (not reusing `signals` table) — stores raw + derived + enhanced data
+- 5 signal labels: STRONG_INFLOW, INFLOW, NEUTRAL, OUTFLOW, STRONG_OUTFLOW (streak threshold = 3 days)
+- 3 enhanced metrics: `room_pct` (foreign ownership room %), `foreign_pct` (foreign vol / total vol %), `relative_mag` (today vs 20d avg)
+- Scoring rebalanced to 5 components: RSI(25) + MACD(15) + Prediction(30) + ForeignFlow(15) + Alignment(15) = 100
+- Prediction component reduced from 45→30 pts; alignment now considers 3-way agreement (RSI + MACD + FF)
+- Integrated into EOD job pipeline (after signals, before predictions) — no separate scheduler job
+- DB-only storage (no RAM cache) — foreign flow data accessed infrequently
+- Orchestrator verification checks extended: CHECK 2 (enum), CHECK 3 (numerical), CHECK 5 (conflict detection)
+- **Gap-fill mechanism**: `_detect_gaps()` + `_fill_gaps()` in eod_job.py — checks last 7 days for missing data, backfills before today's fetch
+- **Symbol onboarding**: `_onboard_symbol()` in server.py — fetches ~1100d price + 100d FF + initial signals when a new symbol is added via `add_to_watchlist`
+- EOD time pushed from 15:00 → 15:15 (via `.env` override) to ensure API data availability
+
+### Sprint 6a bugs fixed:
+- vnstock_data v3.0.1 VCI Trading explorer crashes on empty DataFrame (AttributeError on `.columns.str.replace()`) → defensive catch in `fetcher.py::fetch_foreign_trade()` returns empty DataFrame
+- Monkeypatch for local imports: when a function uses `from X import Y` inside its body, patch at source (`X.Y`) not at usage module
+
 ### Dashboard prompt v2 key decisions:
 - 2-pass news selection in STEP 5: recency filter first (48h → 72h → 7d expansion), then importance ranking
 - STEP 10 mandatory rules: JS string escaping (`\"`, `\u201c`/`\u201d`) + HTML UTF-8 preservation (never `\uXXXX` in HTML)
@@ -540,7 +597,7 @@ Insights().screener()
 - `prompts/aimts_dashboard_prompt_v2.md` — enhanced prompt v2 with strict output rules
 - `CLAUDE.md` — comprehensive project instructions added
 - `README.md` — full setup guide for new developers (English)
-- Watchlist expanded from 16 → 32 symbols
+- Watchlist expanded from 18 → 32 symbols
 
 ---
 
@@ -556,8 +613,9 @@ develop branch: Ahead of main (commit e120856) — docs + scoring formula + prom
 - [x] Upgrade Python to 3.14 (done — vnstock_news + scipy now available)
 - [x] Run migration 004_news.sql on production DB (done)
 - [x] Run migration 005_predictions.sql on production DB (done)
+- [x] Run migration 006_foreign_flow.sql on production DB (done)
 - [x] Add lxml to requirements.txt (done)
-- [ ] Tag v0.4.0 and v0.5.0 — Sprint 5a done on develop, ready to tag
+- [ ] Tag v0.4.0, v0.5.0, and v0.6.0 — Sprint 6a done on develop, ready to tag
 
 **Branch strategy:**
 - `main` = live, working code. Never edit directly.
@@ -611,13 +669,14 @@ v1.0.0 → Sprint 6 (complete)
 - Never hardcode tokens
 
 ### End-state workflow
+Times derive from `SCHEDULER_EOD_TIME` (default 15:00, deployment 15:15):
 ```
-15:00 → scheduler: fetch EOD + compute signals
-15:02 → scheduler: crawl news for watchlist symbols
-15:05 → scheduler: TimesFM batch predictions (if enabled)
-After 15:05 → user opens Claude Desktop
-       → Claude synthesizes: price data + signals + news + predictions from DB
-       → user reviews → approves → send_telegram tool fires
+EOD_TIME   → scheduler: gap-fill + fetch EOD + compute signals + fetch foreign flow
+EOD+2 min  → scheduler: crawl news for watchlist symbols
+EOD+5 min  → scheduler: TimesFM batch predictions (if enabled)
+After all  → user opens Claude Desktop
+           → Claude synthesizes: price data + signals + foreign flow + news + predictions from DB
+           → user reviews → approves → send_telegram tool fires
 ```
 
 ---
@@ -709,3 +768,5 @@ Before delivering any code, verify:
 | `temp_articles.csv` blocks new URLs | BatchCrawler persists file and skips all existing URLs | **Resolved** — replaced with DB-based URL dedup via `_get_existing_urls()` |
 | Date format DD/MM swapped to MM/DD | `dateutil.parser.parse("10/04/2026")` defaults to US format | Fixed with `dayfirst=True` parameter |
 | Dashboard `\uXXXX` in HTML | Claude Desktop converts Vietnamese to Unicode escapes | Added mandatory rule: HTML must be plain UTF-8, `\uXXXX` only inside `<script>` |
+| vnstock_data v3.0.1 empty-data crash | VCI Trading explorer calls `.columns.str.replace()` on empty DataFrame with integer RangeIndex → `AttributeError` (wrapped in `RetryError`) | Defensive catch in `fetcher.py::fetch_foreign_trade()` returns empty DataFrame |
+| Local import monkeypatch fails | `from X import Y` inside function body resolves at call time → `@patch("usage_module.Y")` fails | Patch at source: `@patch("X.Y")` not `@patch("usage_module.Y")` |
