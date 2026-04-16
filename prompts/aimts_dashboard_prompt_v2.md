@@ -96,7 +96,19 @@ pred_change_pct:  round((pred_forecast_5d[-1] - close) / close * 100, 2) // % ch
 
 If `response["prediction"]` **is null** (TimesFM service offline or no prediction available), set all `pred_*` fields to `null` (including `pred_target_5d` and `pred_change_pct`). This is a valid state — the dashboard must render correctly with or without prediction data.
 
-> **Note:** Normalize `rsi_label` and `macd_label` to UPPERCASE before storing (e.g., `"bullish_cross"` → `"BULLISH_CROSS"`). Normalize `pred_direction` to UPPERCASE as well. This prevents label-matching failures in later steps.
+If `response["foreign_flow"]` is **not null**, also record:
+```
+ff_label:        response["foreign_flow"]["signal_label"]    // "STRONG_INFLOW" | "INFLOW" | "OUTFLOW" | "STRONG_OUTFLOW" | "NEUTRAL"
+ff_streak:       response["foreign_flow"]["streak_days"]     // integer (+inflow, -outflow)
+ff_net_volume:   response["foreign_flow"]["net_volume"]      // integer (can be negative)
+ff_room_pct:     response["foreign_flow"]["room_pct"]        // float 0-100 (% room remaining), or null
+ff_foreign_pct:  response["foreign_flow"]["foreign_pct"]     // float 0-100 (% of total volume), or null
+ff_relative_mag: response["foreign_flow"]["relative_mag"]    // float >= 0 (ratio vs 20d avg), or null
+```
+
+If `response["foreign_flow"]` **is null**, set all `ff_*` fields to `null`. This is a valid state.
+
+> **Note:** Normalize `rsi_label` and `macd_label` to UPPERCASE before storing (e.g., `"bullish_cross"` → `"BULLISH_CROSS"`). Normalize `pred_direction` and `ff_label` to UPPERCASE as well. This prevents label-matching failures in later steps.
 
 If a call fails for any symbol, record `{ symbol: <symbol>, error: true }` and **continue to the next symbol**.
 
@@ -105,7 +117,7 @@ If a call fails for any symbol, record `{ symbol: <symbol>, error: true }` and *
 ## STEP 3 — Score and rank symbols
 
 For every **non-errored** symbol from Step 2, compute a score using this exact formula.
-**Max possible score: 100.** Weight distribution: RSI 25%, MACD 15%, Prediction 45%, Alignment 15%.
+**Max possible score: 100.** Weight distribution: RSI 25%, MACD 15%, Prediction 30%, Foreign Flow 15%, Alignment 15%.
 
 ```
 # ── A: RSI Extremity (0–25 pts) ──────────────────────────────────
@@ -117,60 +129,75 @@ if macd_label in ("BULLISH_CROSS", "BEARISH_CROSS"):
 else:
     macd_score = 0
 
-# ── C: Prediction Composite (0–45 pts) ───────────────────────────
+# ── C: Prediction Composite (0–30 pts) ───────────────────────────
 if pred_direction is null or pred_direction == "NEUTRAL" or pred_change_pct is null:
     pred_score = 0
 else:
-    # C1 — Confidence-weighted magnitude (0–25 pts)
+    # C1 — Confidence-weighted magnitude (0–15 pts)
     capped_move = min(abs(pred_change_pct), 5.0)
-    c1 = capped_move * (pred_confidence / 100) * 5
+    c1 = capped_move * (pred_confidence / 100) * 3
 
-    # C2 — Forecast precision (0–10 pts)
+    # C2 — Forecast precision (0–8 pts)
     if pred_range_low is not null and pred_range_high is not null and close > 0:
         ci_spread_pct = (pred_range_high - pred_range_low) / close * 100
-        c2 = min(max(0, 10 - ci_spread_pct), 10)
+        c2 = min(max(0, 8 - ci_spread_pct * 0.8), 8)
     else:
         c2 = 0
 
-    # C3 — Confidence floor (0–10 pts)
-    c3 = pred_confidence * 0.1
+    # C3 — Confidence floor (0–7 pts)
+    c3 = pred_confidence * 0.07
 
-    pred_score = min(c1 + c2 + c3, 45)
+    pred_score = min(c1 + c2 + c3, 30)
 
-# ── D: Signal Alignment Bonus (0–15 pts) ─────────────────────────
+# ── D: Foreign Flow (0–15 pts) ───────────────────────────────────
+if ff_label is null or ff_label == "NEUTRAL":
+    ff_score = 0
+elif ff_label in ("STRONG_INFLOW", "STRONG_OUTFLOW"):
+    ff_score = 15
+elif ff_label in ("INFLOW", "OUTFLOW"):
+    ff_score = 8
+else:
+    ff_score = 0
+
+# ── E: Signal Alignment Bonus (0–15 pts) ─────────────────────────
 alignment_score = 0
 if pred_direction is not null and pred_direction != "NEUTRAL":
     rsi_agrees = (pred_direction == "BULLISH" and rsi_value < 40) or
                  (pred_direction == "BEARISH" and rsi_value > 60)
     macd_agrees = (pred_direction == "BULLISH" and macd_label == "BULLISH_CROSS") or
                   (pred_direction == "BEARISH" and macd_label == "BEARISH_CROSS")
+    ff_agrees = (pred_direction == "BULLISH" and ff_label in ("INFLOW", "STRONG_INFLOW")) or
+                (pred_direction == "BEARISH" and ff_label in ("OUTFLOW", "STRONG_OUTFLOW"))
 
-    if rsi_agrees and macd_agrees:
+    agreements = sum([rsi_agrees, macd_agrees, ff_agrees])
+    if agreements >= 3:
         alignment_score = 15
-    elif rsi_agrees or macd_agrees:
-        alignment_score = 8
+    elif agreements == 2:
+        alignment_score = 10
+    elif agreements == 1:
+        alignment_score = 5
 
 # ── FINAL ─────────────────────────────────────────────────────────
-score = min(rsi_score + macd_score + pred_score + alignment_score, 100)
+score = min(rsi_score + macd_score + pred_score + ff_score + alignment_score, 100)
 score = round(score, 2)
 ```
 
 **Worked examples:**
-- Symbol VCB: rsi_value=32.50, macd_label="BULLISH_CROSS", pred_direction="BULLISH", pred_confidence=85.0, pred_change_pct=3.20, pred_range_low=92000, pred_range_high=98000, close=95000
-  → A: abs(32.50-50)*0.5 = 8.75
-  → B: macd qualifies → 15
-  → C: c1=min(3.20,5.0)*(85.0/100)*5=13.60, c2=10-(98000-92000)/95000*100=3.68, c3=85.0*0.1=8.50 → pred_score=min(25.78,45)=25.78
-  → D: rsi<40 agrees, macd agrees → 15
-  → score = min(8.75+15+25.78+15, 100) = **64.53**
-- Symbol MWG: rsi_value=52.00, macd_label="NEUTRAL", pred_direction="BULLISH", pred_confidence=60.0, pred_change_pct=0.30, pred_range_low=55000, pred_range_high=62000, close=57000
-  → A: 1.00, B: 0, C: c1=0.90+c2=0+c3=6.00=6.90, D: 0
-  → score = **7.90**
-- Symbol HPG: rsi_value=28.00, macd_label="BULLISH_CROSS", pred_direction=null
-  → A: 11.00, B: 15, C: 0 (null), D: 0
+- Symbol VCB: rsi_value=32.50, macd_label="BULLISH_CROSS", pred_direction="BULLISH", pred_confidence=85.0, pred_change_pct=3.20, pred_range_low=92000, pred_range_high=98000, close=95000, ff_label="STRONG_INFLOW", ff_streak=5
+  → A: 8.75, B: 15
+  → C: c1=3.20*0.85*3=8.16, c2=min(max(0,8-6.32*0.8),8)=2.94, c3=85*0.07=5.95 → pred_score=17.05
+  → D: ff_label=STRONG_INFLOW → 15
+  → E: rsi<40 agrees, macd agrees, ff agrees → 3 agreements → 15
+  → score = min(8.75+15+17.05+15+15, 100) = **70.80**
+- Symbol MWG: rsi=52, macd=NEUTRAL, pred=BULLISH(60%), pred_change=0.30, ff_label="INFLOW"
+  → A: 1.00, B: 0, C: 4.74, D: 8, E: 1 agreement → 5
+  → score = **18.74**
+- Symbol HPG: rsi=28, macd=BULLISH_CROSS, pred=null, ff_label="NEUTRAL"
+  → A: 11.00, B: 15, C: 0, D: 0, E: 0
   → score = **26.00**
-- Symbol FPT: rsi_value=48.00, macd_label="NEUTRAL", pred_direction="BULLISH", pred_confidence=90.0, pred_change_pct=4.50, pred_range_low=143000, pred_range_high=149000, close=145000
-  → A: 1.00, B: 0, C: c1=20.25+c2=5.86+c3=9.00=35.11, D: 0
-  → score = **36.11**
+- Symbol FPT: rsi=48, macd=NEUTRAL, pred=BULLISH(90%), pred_change=4.50, ff_label="STRONG_OUTFLOW"
+  → A: 1.00, B: 0, C: 23.14, D: 15, E: ff disagrees → 0
+  → score = **39.14**
 
 Sort all symbols by `score` descending.
 Errored symbols go at the end with `score: null`.
@@ -331,7 +358,7 @@ position_pct:  portfolio allocation — use EXACTLY one of: 2, 3, or 5
 reasoning:     2-4 sentences in Vietnamese referencing technicals, fundamentals, AND AI prediction
                (or note absence of news/prediction if unavailable)
 invalidation:  1 sentence in Vietnamese describing what invalidates the setup
-technicals:    brief summary including prediction: "RSI: X.XX (label), MACD: label, TimesFM: DIRECTION (XX.X%)" or "RSI: X.XX (label), MACD: label" if pred_direction is null
+technicals:    brief summary including prediction + foreign flow: "RSI: X.XX (label), MACD: label, TimesFM: DIRECTION (XX.X%), Khoi ngoai: LABEL (Xd, room XX.X%)" or omit absent components
 prediction:    "TimesFM: DIRECTION (XX.X%), 5d target: XX.XX" or null if pred_direction is null
 fundamentals:  brief news sentiment summary, or null if no news matched this symbol
 ```
@@ -341,12 +368,18 @@ fundamentals:  brief news sentiment summary, or null if no news matched this sym
 - If `pred_direction` contradicts trade direction (BEARISH→LONG or BULLISH→SHORT) AND `pred_confidence` > 70 → subtract -1 from score (min 1)
 - If `pred_direction` is null or NEUTRAL → no adjustment
 
+**Conviction adjustment from Foreign Flow:**
+- If `ff_label` is `STRONG_INFLOW` and trade direction is LONG → add +1 to score (max 10)
+- If `ff_label` is `STRONG_OUTFLOW` and trade direction is SHORT → add +1 to score (max 10)
+- If `ff_relative_mag` > 2.0 → note "phien dot bien khoi ngoai" in reasoning field
+- If `ff_label` is null or NEUTRAL → no adjustment
+
 **SHORT setup gate (all three required, no exceptions):**
 - RSI > 70 (overbought)
 - MACD label = "BEARISH_CROSS"
 - At least one matched news article with sentiment = "NEGATIVE"
 
-> Note: TimesFM BEARISH prediction can optionally **reinforce** a SHORT setup (boost conviction) but is NOT required to pass the gate.
+> Note: TimesFM BEARISH prediction and STRONG_OUTFLOW foreign flow can optionally **reinforce** a SHORT setup (boost conviction) but are NOT required to pass the gate.
 
 **Worked example (LONG with prediction):**
 ```
@@ -563,15 +596,18 @@ const DASHBOARD_DATE = "07/04/2026";
     .group-header th { text-align: center; font-size: 12px; font-weight: 700; padding: 6px 12px; border-bottom: 2px solid; }
     .group-rsi  { background: #dbeafe; color: #1e40af; border-color: #93c5fd !important; }
     .group-macd { background: #dcfce7; color: #166534; border-color: #86efac !important; }
+    .group-ff   { background: #fef9c3; color: #854d0e; border-color: #fde047 !important; }
     .group-pred { background: #ede9fe; color: #5b21b6; border-color: #c4b5fd !important; }
 
     /* Column background tinting */
     th:nth-child(5), th:nth-child(6), td:nth-child(5), td:nth-child(6) { background-color: #eff6ff; }
     th:nth-child(7), th:nth-child(8), td:nth-child(7), td:nth-child(8) { background-color: #f0fdf4; }
-    th:nth-child(n+9), td:nth-child(n+9) { background-color: #faf5ff; }
+    th:nth-child(9), th:nth-child(10), th:nth-child(11), td:nth-child(9), td:nth-child(10), td:nth-child(11) { background-color: #fefce8; }
+    th:nth-child(n+12), td:nth-child(n+12) { background-color: #faf5ff; }
     tr:hover td:nth-child(5), tr:hover td:nth-child(6) { background-color: #dbeafe; }
     tr:hover td:nth-child(7), tr:hover td:nth-child(8) { background-color: #dcfce7; }
-    tr:hover td:nth-child(n+9) { background-color: #ede9fe; }
+    tr:hover td:nth-child(9), tr:hover td:nth-child(10), tr:hover td:nth-child(11) { background-color: #fef9c3; }
+    tr:hover td:nth-child(n+12) { background-color: #ede9fe; }
     .num { font-variant-numeric: tabular-nums; }
 
     /* Signal chips */
@@ -592,6 +628,13 @@ const DASHBOARD_DATE = "07/04/2026";
     .sig-ai-bearish  { background: #ffe4e6; color: #9f1239; }
     .sig-ai-neutral  { background: #f1f5f9; color: #64748b; }
     .sig-ai-na       { background: #f8fafc; color: #cbd5e1; font-style: italic; }
+
+    /* Foreign Flow chips */
+    .sig-ff-strong-inflow  { background: #bbf7d0; color: #166534; }
+    .sig-ff-inflow         { background: #d1fae5; color: #065f46; }
+    .sig-ff-outflow        { background: #fecaca; color: #991b1b; }
+    .sig-ff-strong-outflow { background: #fee2e2; color: #991b1b; font-weight: 700; }
+    .sig-ff-neutral        { background: #f1f5f9; color: #64748b; }
 
     /* Sentiment chips (news) */
     .sig-positive { background: #dcfce7; color: #166534; }
@@ -706,6 +749,7 @@ const DASHBOARD_DATE = "07/04/2026";
               <th colspan="4"></th>
               <th colspan="2" class="group-rsi">RSI</th>
               <th colspan="2" class="group-macd">MACD</th>
+              <th colspan="3" class="group-ff">Khối Ngoại</th>
               <th colspan="4" class="group-pred">Dự báo Time Series</th>
             </tr>
             <tr>
@@ -717,6 +761,9 @@ const DASHBOARD_DATE = "07/04/2026";
               <th>Tín hiệu RSI</th>
               <th>MACD</th>
               <th>Tín hiệu MACD</th>
+              <th>Tín hiệu KN</th>
+              <th>Chuỗi</th>
+              <th>Cường độ</th>
               <th>Xu hướng</th>
               <th>Độ tin cậy</th>
               <th>Giá dự báo 5 phiên</th>
@@ -843,6 +890,20 @@ const PRED_VI = {
   BEARISH: "Giảm",
   NEUTRAL: "Đi ngang"
 };
+const FF_CSS = {
+  STRONG_INFLOW:  "sig-ff-strong-inflow",
+  INFLOW:         "sig-ff-inflow",
+  OUTFLOW:        "sig-ff-outflow",
+  STRONG_OUTFLOW: "sig-ff-strong-outflow",
+  NEUTRAL:        "sig-ff-neutral"
+};
+const FF_VI = {
+  STRONG_INFLOW:  "Mua ròng mạnh",
+  INFLOW:         "Mua ròng",
+  OUTFLOW:        "Bán ròng",
+  STRONG_OUTFLOW: "Bán ròng mạnh",
+  NEUTRAL:        "Trung tính"
+};
 const SENTIMENT_CSS = {
   POSITIVE: "sig-positive",
   NEGATIVE: "sig-negative",
@@ -876,12 +937,17 @@ function renderTable() {
   SYMBOLS_DATA.forEach((row, i) => {
     const tr = document.createElement("tr");
     if (row.error) {
-      tr.innerHTML = `<td>${i+1}</td><td class="sym">${row.symbol}</td><td colspan="10"><span class="sig sig-error">Không có dữ liệu</span></td>`;
+      tr.innerHTML = `<td>${i+1}</td><td class="sym">${row.symbol}</td><td colspan="13"><span class="sig sig-error">Không có dữ liệu</span></td>`;
     } else {
       const rCss = SIG_CSS[row.rsi_label]  || "sig-neutral";
       const mCss = SIG_CSS[row.macd_label] || "sig-neutral";
       const rLbl = SIG_VI[row.rsi_label]   || row.rsi_label;
       const mLbl = SIG_VI[row.macd_label]  || row.macd_label;
+      const ffCss = row.ff_label ? (FF_CSS[row.ff_label] || "sig-ff-neutral") : "sig-ff-neutral";
+      const ffLbl = row.ff_label ? (FF_VI[row.ff_label] || row.ff_label) : "\u2014";
+      const ffStreak = row.ff_streak != null ? (row.ff_streak > 0 ? "+" : "") + row.ff_streak + "d" : "\u2014";
+      const ffMag = row.ff_relative_mag != null ? row.ff_relative_mag.toFixed(2) + "x" : "\u2014";
+      const ffMagCls = row.ff_relative_mag != null && row.ff_relative_mag > 2.0 ? "num-negative" : "";
       const pCss = row.pred_direction ? (PRED_CSS[row.pred_direction] || "sig-ai-neutral") : "sig-ai-na";
       const pLbl = row.pred_direction ? (PRED_VI[row.pred_direction] || row.pred_direction) : "N/A";
       const pConf = row.pred_confidence != null ? row.pred_confidence.toFixed(1) + "%" : "—";
@@ -894,6 +960,9 @@ function renderTable() {
         <td><span class="sig ${rCss}">${rLbl}</span></td>
         <td class="num">${row.macd_value.toFixed(4)}</td>
         <td><span class="sig ${mCss}">${mLbl}</span></td>
+        <td><span class="sig ${ffCss}">${ffLbl}</span></td>
+        <td class="num">${ffStreak}</td>
+        <td class="num ${ffMagCls}">${ffMag}</td>
         <td><span class="sig ${pCss}">${pLbl}</span></td>
         <td class="num">${pConf}</td>
         <td class="num">${row.pred_target_5d != null ? row.pred_target_5d.toLocaleString("vi-VN") : "—"}</td>

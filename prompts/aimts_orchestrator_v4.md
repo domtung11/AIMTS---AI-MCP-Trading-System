@@ -138,16 +138,23 @@ ERROR HANDLING:
 | `pred_model` | `response["prediction"]["model"]` | string, or null |
 | `pred_target_5d` | **computed**: `pred_forecast_5d[-1]` | last element, or null |
 | `pred_change_pct` | **computed**: `round((pred_target_5d - close) / close * 100, 2)` | or null |
+| `ff_label` | `response["foreign_flow"]["signal_label"]` | STRONG_INFLOW / INFLOW / OUTFLOW / STRONG_OUTFLOW / NEUTRAL, or null |
+| `ff_streak` | `response["foreign_flow"]["streak_days"]` | integer (positive=inflow, negative=outflow), or null |
+| `ff_net_volume` | `response["foreign_flow"]["net_volume"]` | integer (can be negative), or null |
+| `ff_room_pct` | `response["foreign_flow"]["room_pct"]` | float 0-100 (% room remaining), or null |
+| `ff_foreign_pct` | `response["foreign_flow"]["foreign_pct"]` | float 0-100 (% of total volume), or null |
+| `ff_relative_mag` | `response["foreign_flow"]["relative_mag"]` | float >= 0 (ratio vs 20d avg), or null |
 | `score` | **set to 0** — orchestrator will recompute | agent value is ignored |
 
 > If `response["prediction"]` is null, set ALL `pred_*` fields to null. This is a valid state.
+> If `response["foreign_flow"]` is null, set ALL `ff_*` fields to null. This is a valid state.
 
 ---
 
 ## SECTION 3 — SCORING FORMULA (AUTHORITATIVE)
 
 > **This formula is authoritative. The orchestrator recomputes score for every symbol. Agent-provided scores are discarded.**
-> **Max possible score: 100.** Weight distribution: RSI 25%, MACD 15%, Prediction 45%, Alignment 15%.
+> **Max possible score: 100.** Weight distribution: RSI 25%, MACD 15%, Prediction 30%, Foreign Flow 15%, Alignment 15%.
 
 ```
 # ── A: RSI Extremity (0–25 pts) ──────────────────────────────────
@@ -159,82 +166,101 @@ if macd_label in ("BULLISH_CROSS", "BEARISH_CROSS"):
 else:
     macd_score = 0
 
-# ── C: Prediction Composite (0–45 pts) ───────────────────────────
+# ── C: Prediction Composite (0–30 pts) ───────────────────────────
 if pred_direction is null or pred_direction == "NEUTRAL" or pred_change_pct is null:
     pred_score = 0
 else:
-    # C1 — Confidence-weighted magnitude (0–25 pts)
+    # C1 — Confidence-weighted magnitude (0–15 pts)
     capped_move = min(abs(pred_change_pct), 5.0)
-    c1 = capped_move * (pred_confidence / 100) * 5
+    c1 = capped_move * (pred_confidence / 100) * 3
 
-    # C2 — Forecast precision (0–10 pts)
+    # C2 — Forecast precision (0–8 pts)
     if pred_range_low is not null and pred_range_high is not null and close > 0:
         ci_spread_pct = (pred_range_high - pred_range_low) / close * 100
-        c2 = min(max(0, 10 - ci_spread_pct), 10)
+        c2 = min(max(0, 8 - ci_spread_pct * 0.8), 8)
     else:
         c2 = 0
 
-    # C3 — Confidence floor (0–10 pts)
-    c3 = pred_confidence * 0.1
+    # C3 — Confidence floor (0–7 pts)
+    c3 = pred_confidence * 0.07
 
-    pred_score = min(c1 + c2 + c3, 45)
+    pred_score = min(c1 + c2 + c3, 30)
 
-# ── D: Signal Alignment Bonus (0–15 pts) ─────────────────────────
+# ── D: Foreign Flow (0–15 pts) ───────────────────────────────────
+if ff_label is null or ff_label == "NEUTRAL":
+    ff_score = 0
+elif ff_label in ("STRONG_INFLOW", "STRONG_OUTFLOW"):
+    ff_score = 15
+elif ff_label in ("INFLOW", "OUTFLOW"):
+    ff_score = 8
+else:
+    ff_score = 0
+
+# ── E: Signal Alignment Bonus (0–15 pts) ─────────────────────────
 alignment_score = 0
 if pred_direction is not null and pred_direction != "NEUTRAL":
     rsi_agrees = (pred_direction == "BULLISH" and rsi_value < 40) or
                  (pred_direction == "BEARISH" and rsi_value > 60)
     macd_agrees = (pred_direction == "BULLISH" and macd_label == "BULLISH_CROSS") or
                   (pred_direction == "BEARISH" and macd_label == "BEARISH_CROSS")
+    ff_agrees = (pred_direction == "BULLISH" and ff_label in ("INFLOW", "STRONG_INFLOW")) or
+                (pred_direction == "BEARISH" and ff_label in ("OUTFLOW", "STRONG_OUTFLOW"))
 
-    if rsi_agrees and macd_agrees:
+    agreements = sum([rsi_agrees, macd_agrees, ff_agrees])
+    if agreements >= 3:
         alignment_score = 15
-    elif rsi_agrees or macd_agrees:
-        alignment_score = 8
+    elif agreements == 2:
+        alignment_score = 10
+    elif agreements == 1:
+        alignment_score = 5
 
 # ── FINAL ─────────────────────────────────────────────────────────
-score = min(rsi_score + macd_score + pred_score + alignment_score, 100)
+score = min(rsi_score + macd_score + pred_score + ff_score + alignment_score, 100)
 score = round(score, 2)
 ```
 
 **Worked examples:**
 
-- VCB: rsi_value=32.50, macd_label="BULLISH_CROSS", pred_direction="BULLISH", pred_confidence=85.0, pred_change_pct=3.20, pred_range_low=92000, pred_range_high=98000, close=95000
+- VCB: rsi_value=32.50, macd_label="BULLISH_CROSS", pred_direction="BULLISH", pred_confidence=85.0, pred_change_pct=3.20, pred_range_low=92000, pred_range_high=98000, close=95000, ff_label="STRONG_INFLOW", ff_streak=5
   -> A: abs(32.50 - 50) * 0.5 = 8.75
   -> B: macd qualifies -> 15
-  -> C: c1 = min(3.20, 5.0) * (85.0/100) * 5 = 13.60
-        c2 = 10 - (98000-92000)/95000*100 = 10 - 6.32 = 3.68
-        c3 = 85.0 * 0.1 = 8.50
-        pred_score = min(25.78, 45) = 25.78
-  -> D: rsi=32.50 < 40 agrees, macd=BULLISH_CROSS agrees -> 15
-  -> score = min(8.75 + 15 + 25.78 + 15, 100) = **64.53**
+  -> C: c1 = min(3.20, 5.0) * (85.0/100) * 3 = 8.16
+        c2 = min(max(0, 8 - 6.32*0.8), 8) = min(max(0, 2.94), 8) = 2.94
+        c3 = 85.0 * 0.07 = 5.95
+        pred_score = min(17.05, 30) = 17.05
+  -> D: ff_label = STRONG_INFLOW -> 15
+  -> E: rsi<40 agrees, macd agrees, ff agrees -> 3 agreements -> 15
+  -> score = min(8.75 + 15 + 17.05 + 15 + 15, 100) = **70.80**
 
-- MWG: rsi_value=52.00, macd_label="NEUTRAL", pred_direction="BULLISH", pred_confidence=60.0, pred_change_pct=0.30, pred_range_low=55000, pred_range_high=62000, close=57000
+- MWG: rsi_value=52.00, macd_label="NEUTRAL", pred_direction="BULLISH", pred_confidence=60.0, pred_change_pct=0.30, pred_range_low=55000, pred_range_high=62000, close=57000, ff_label="INFLOW", ff_streak=1
   -> A: abs(52.00 - 50) * 0.5 = 1.00
   -> B: macd does not qualify -> 0
-  -> C: c1 = min(0.30, 5.0) * (60.0/100) * 5 = 0.90
-        c2 = 10 - (62000-55000)/57000*100 = 10 - 12.28 = 0 (clamped)
-        c3 = 60.0 * 0.1 = 6.00
-        pred_score = min(6.90, 45) = 6.90
-  -> D: rsi=52.00 not < 40, macd=NEUTRAL -> 0
-  -> score = min(1.00 + 0 + 6.90 + 0, 100) = **7.90**
+  -> C: c1 = min(0.30, 5.0) * (60.0/100) * 3 = 0.54
+        c2 = min(max(0, 8 - 12.28*0.8), 8) = 0 (clamped)
+        c3 = 60.0 * 0.07 = 4.20
+        pred_score = min(4.74, 30) = 4.74
+  -> D: ff_label = INFLOW -> 8
+  -> E: rsi=52.00 not < 40, macd=NEUTRAL no, ff agrees -> 1 agreement -> 5
+  -> score = min(1.00 + 0 + 4.74 + 8 + 5, 100) = **18.74**
 
-- HPG: rsi_value=28.00, macd_label="BULLISH_CROSS", pred_direction=null
+- HPG: rsi_value=28.00, macd_label="BULLISH_CROSS", pred_direction=null, ff_label="NEUTRAL"
   -> A: abs(28.00 - 50) * 0.5 = 11.00
   -> B: macd qualifies -> 15
   -> C: pred_direction is null -> 0
-  -> D: pred_direction is null -> 0
-  -> score = min(11.00 + 15 + 0 + 0, 100) = **26.00**
+  -> D: ff_label = NEUTRAL -> 0
+  -> E: pred_direction is null -> 0
+  -> score = min(11.00 + 15 + 0 + 0 + 0, 100) = **26.00**
 
-- FPT: rsi_value=48.00, macd_label="NEUTRAL", pred_direction="BULLISH", pred_confidence=90.0, pred_change_pct=4.50, pred_range_low=143000, pred_range_high=149000, close=145000
+- FPT: rsi_value=48.00, macd_label="NEUTRAL", pred_direction="BULLISH", pred_confidence=90.0, pred_change_pct=4.50, pred_range_low=143000, pred_range_high=149000, close=145000, ff_label="STRONG_OUTFLOW", ff_streak=-4
   -> A: abs(48.00 - 50) * 0.5 = 1.00
   -> B: macd does not qualify -> 0
-  -> C: c1 = min(4.50, 5.0) * (90.0/100) * 5 = 20.25
-        c2 = 10 - (149000-143000)/145000*100 = 10 - 4.14 = 5.86
-        c3 = 90.0 * 0.1 = 9.00
-        pred_score = min(35.11, 45) = 35.11
-  -> D: rsi=48.00 not < 40 -> 0
-  -> score = min(1.00 + 0 + 35.11 + 0, 100) = **36.11**
+  -> C: c1 = min(4.50, 5.0) * (90.0/100) * 3 = 12.15
+        c2 = min(max(0, 8 - 4.14*0.8), 8) = min(max(0, 4.69), 8) = 4.69
+        c3 = 90.0 * 0.07 = 6.30
+        pred_score = min(23.14, 30) = 23.14
+  -> D: ff_label = STRONG_OUTFLOW -> 15
+  -> E: rsi not < 40, macd no, ff disagrees (BEARISH flow vs BULLISH pred) -> 0 agreements -> 0
+  -> score = min(1.00 + 0 + 23.14 + 15 + 0, 100) = **39.14**
 
 Sort all symbols by `score` descending. Errored symbols go at the end with `score: null`.
 
@@ -260,6 +286,8 @@ For every symbol:
 | `rsi_label` | must be `OVERSOLD`, `NEUTRAL`, or `OVERBOUGHT` | set to null if invalid |
 | `macd_label` | must be `BULLISH_CROSS`, `BEARISH_CROSS`, or `NEUTRAL` | set to null if invalid |
 | `pred_direction` | must be `BULLISH`, `BEARISH`, or `NEUTRAL` | set to null if invalid |
+| `ff_label` | must be `STRONG_INFLOW`, `INFLOW`, `OUTFLOW`, `STRONG_OUTFLOW`, or `NEUTRAL` | set to null if invalid |
+| `ff_streak` | must be integer | set to null if not integer |
 
 After truncating `pred_forecast_5d`, **recompute** `pred_target_5d` and `pred_change_pct` from the corrected array.
 
@@ -275,6 +303,10 @@ For every symbol, verify all of the following. Fix silently if fixable; mark `er
 | `close` | > 0 | mark error if <= 0 |
 | `pred_target_5d` | > 0 if not null | mark error if <= 0 |
 | `pred_change_pct` | **recompute yourself**: `round((pred_target_5d - close) / close * 100, 2)` | replace agent value with your computation |
+| `ff_room_pct` | 0 <= value <= 100 (if not null) | clamp to [0, 100] |
+| `ff_foreign_pct` | 0 <= value <= 100 (if not null) | clamp to [0, 100] |
+| `ff_relative_mag` | >= 0 (if not null) | clamp to [0, +inf) |
+| `ff_score` | **recompute yourself** using Section 3 formula component D | replace with your computation |
 | `score` | **recompute yourself** using Section 3 formula | replace agent value with your computation |
 
 ### CHECK 4 — DATE CONSISTENCY
@@ -290,6 +322,10 @@ For each symbol, check these signal conflicts. Log findings in the verification 
 |---|---|
 | RSI/Forecast contradiction | `rsi_label = OVERSOLD` AND `pred_direction = BEARISH` |
 | RSI/Forecast contradiction | `rsi_label = OVERBOUGHT` AND `pred_direction = BULLISH` |
+| FF/Forecast contradiction | `ff_label in (STRONG_INFLOW, INFLOW)` AND `pred_direction = BEARISH` |
+| FF/Forecast contradiction | `ff_label in (STRONG_OUTFLOW, OUTFLOW)` AND `pred_direction = BULLISH` |
+| FF/RSI contradiction | `ff_label = STRONG_INFLOW` AND `rsi_label = OVERBOUGHT` |
+| FF/RSI contradiction | `ff_label = STRONG_OUTFLOW` AND `rsi_label = OVERSOLD` |
 | Cross-agent direction disagreement | Same symbol returned by 2+ agents with different `pred_direction` (should not occur — flag if it does) |
 
 ---
@@ -312,11 +348,16 @@ CHECK 2 — ENUM INTEGRITY
   Fields nulled     : [symbol.field list or "none"]
   Arrays truncated  : [symbol list or "none"]
   Derived fields recomputed after truncation: [list or "none"]
+  ff_label nulled   : [symbol list or "none"]
+  ff_streak nulled  : [symbol list or "none"]
   Status: PASS / FAIL
 
 CHECK 3 — NUMERICAL SANITY
   pred_change_pct recomputed : XX symbols
+  ff_score recomputed        : XX symbols
   score recomputed           : XX symbols
+  ff_room_pct clamped        : [list or "none"]
+  ff_foreign_pct clamped     : [list or "none"]
   Values clamped             : [list or "none"]
   Symbols marked error       : [list or "none"]
   Status: PASS / FAIL
@@ -328,6 +369,8 @@ CHECK 4 — DATE CONSISTENCY
 
 CHECK 5 — CONFLICT LOG
   RSI/Forecast contradictions  : [list or "none"]
+  FF/Forecast contradictions   : [list or "none"]
+  FF/RSI contradictions        : [list or "none"]
   Cross-agent disagreements    : [list or "none"]
   Status: LOGGED (non-blocking)
 
@@ -431,7 +474,12 @@ reasoning, invalidation, technicals, prediction, fundamentals
 - SHORT: sl > entry, tp1 < entry, tp2 < tp1, R:R >= 1.2
 - SHORT gate (all three required): RSI > 70 AND MACD = BEARISH_CROSS AND at least one NEGATIVE news
 - Conviction adjustment from AI prediction (see v2 Step 9)
+- **Foreign Flow conviction adjustment:**
+  - If STRONG_INFLOW aligns with LONG direction: +1 to score (max 10)
+  - If STRONG_OUTFLOW aligns with SHORT direction: +1 to score (max 10)
+  - If ff_relative_mag > 2.0: note "phien dot bien khoi ngoai" in reasoning
 - position_pct: score 8-10 -> 5, score 6-7 -> 3, score 5 -> 2
+- `technicals` field must include foreign flow: "..., Khoi ngoai: STRONG_INFLOW (5 ngay, room 33.2%)"
 
 Sort by score descending. Store as `TRADE_SETUPS[]`.
 
