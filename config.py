@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     timesfm_forecast_horizon: int = 5
     timesfm_request_timeout: int = 30
 
+    # Foreign Flow (Sprint 6a)
+    foreign_flow_enabled: bool = True
+
     # -- Convenience properties -----------------------------------------------
 
     @property

@@ -102,6 +102,52 @@ def fetch_financial_report(
         raise
 
 
+def fetch_foreign_trade(
+    symbol: str,
+    start: str,
+    end: str,
+    source: str | None = None,
+) -> pd.DataFrame:
+    """
+    Fetch daily foreign trade data for a symbol.
+
+    Uses Trading.foreign_trade() — VCI and CAFEF sources only.
+    KBS does not support this endpoint.
+
+    Returns:
+        DataFrame with fr_* columns: buy/sell volume/value,
+        net volume/value, room data, ownership percentages.
+    """
+    src = source or settings.default_source
+    if src.upper() == "KBS":
+        logger.warning("foreign_trade not supported on KBS source, returning empty")
+        return pd.DataFrame()
+    try:
+        from vnstock_data import Trading
+        trading = Trading(symbol=symbol.upper(), source=src)
+        df = trading.foreign_trade(start=start, end=end)
+        if df is None or df.empty:
+            logger.warning("No foreign trade data for %s (%s to %s)", symbol, start, end)
+            return pd.DataFrame()
+        df["symbol"] = symbol.upper()
+        df["source"] = src
+        logger.info("Fetched %d foreign trade rows for %s", len(df), symbol)
+        return df
+    except AttributeError as e:
+        # vnstock_data v3.0.1 bug: VCI explorer calls .columns.str.replace()
+        # on empty DataFrame with integer RangeIndex when API returns no data.
+        # Treat as "no data available" rather than a hard failure.
+        logger.warning("fetch_foreign_trade(%s) empty-data bug (AttributeError): %s", symbol, e)
+        return pd.DataFrame()
+    except Exception as e:
+        # Check for RetryError wrapping AttributeError (same root cause)
+        if "AttributeError" in str(e):
+            logger.warning("fetch_foreign_trade(%s) empty-data bug (RetryError): %s", symbol, e)
+            return pd.DataFrame()
+        logger.error("fetch_foreign_trade(%s) failed: %s", symbol, e)
+        raise
+
+
 def fetch_price_board(
     symbols: list[str],
     source: str | None = None,

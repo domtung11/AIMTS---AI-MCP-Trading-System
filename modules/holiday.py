@@ -99,6 +99,32 @@ def _get_holiday_note(check_date: date) -> str | None:
         return None
 
 
+def get_trading_days(start_date: date, end_date: date) -> list[date]:
+    """
+    Return all trading days between start and end (inclusive).
+
+    Filters out weekends and Vietnamese public holidays.
+    Used by gap-fill to compute expected trading dates.
+
+    Args:
+        start_date: First date of the range
+        end_date:   Last date of the range
+
+    Returns:
+        Sorted list of dates that are trading days.
+    """
+    from datetime import timedelta
+
+    result = []
+    current = start_date
+    while current <= end_date:
+        is_td, _ = is_trading_day(current)
+        if is_td:
+            result.append(current)
+        current += timedelta(days=1)
+    return result
+
+
 def get_upcoming_holidays(days_ahead: int = 30) -> list[dict]:
     """
     Return upcoming holidays within the next N days.

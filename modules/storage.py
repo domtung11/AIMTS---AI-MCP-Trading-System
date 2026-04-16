@@ -97,6 +97,55 @@ def fetch_ohlcv(symbol: str, days: int = 30) -> list[dict]:
         return []
 
 
+def get_existing_price_dates(
+    symbols: list[str],
+    start_date,
+    end_date,
+) -> dict[str, set]:
+    """
+    Query which dates have price_history data for each symbol in a range.
+
+    Used by gap-fill to compare expected trading days vs actual data.
+    Single batched query for all symbols.
+
+    Args:
+        symbols:    List of stock tickers
+        start_date: Start date (date or str)
+        end_date:   End date (date or str)
+
+    Returns:
+        Dict mapping symbol -> set of dates with data.
+        Symbols with no data are omitted (not in the dict).
+    """
+    if not symbols:
+        return {}
+
+    sql = """
+        SELECT symbol, time::date AS trade_date
+        FROM price_history
+        WHERE symbol = ANY(%s)
+          AND time::date >= %s
+          AND time::date <= %s
+        ORDER BY symbol, trade_date
+    """
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql, (
+                    [s.upper() for s in symbols],
+                    start_date,
+                    end_date,
+                ))
+                rows = cur.fetchall()
+        result: dict[str, set] = {}
+        for r in rows:
+            result.setdefault(r["symbol"], set()).add(r["trade_date"])
+        return result
+    except Exception as exc:
+        logger.error("get_existing_price_dates failed: %s", exc)
+        return {}
+
+
 def _log_fetch(
     symbol: str,
     status: str,

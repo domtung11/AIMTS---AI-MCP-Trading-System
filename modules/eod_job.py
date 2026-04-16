@@ -12,7 +12,7 @@ v2 changes:
 
 import logging
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from modules.auth import get_db_connection
 from modules.fetcher import fetch_price_history
@@ -21,6 +21,9 @@ from modules.watchlist import get_symbols, get_source
 from modules.holiday import is_trading_day
 
 logger = logging.getLogger(__name__)
+
+# Calendar days to look back for missing data gaps
+GAP_LOOKBACK_DAYS = 7
 
 
 def run_eod_job(triggered_by: str = "scheduler", force: bool = False) -> dict:
@@ -86,6 +89,26 @@ def run_eod_job(triggered_by: str = "scheduler", force: bool = False) -> dict:
             "symbols_failed": 0,
         }
 
+    # ── Gap-fill: backfill missing data from last 7 days ─────────────────
+    gap_result = {"filled": 0, "failed": 0, "details": []}
+    try:
+        gap_info = _detect_gaps(symbols)
+        if gap_info:
+            total_gaps = sum(len(d) for d in gap_info.values())
+            logger.info(
+                "Gap detected: %d symbol(s), %d missing date(s)",
+                len(gap_info), total_gaps,
+            )
+            gap_result = _fill_gaps(gap_info, source)
+            logger.info(
+                "Gap-fill done: filled=%d, failed=%d",
+                gap_result["filled"], gap_result["failed"],
+            )
+        else:
+            logger.info("No gaps in last %d days", GAP_LOOKBACK_DAYS)
+    except Exception as gap_exc:
+        logger.warning("Gap detection/fill failed (non-critical): %s", gap_exc)
+
     # ── Fetch (pipeline → fallback to sequential) ──────────────────────────
     t_start = time.time()
     today_str = today.isoformat()
@@ -144,6 +167,26 @@ def run_eod_job(triggered_by: str = "scheduler", force: bool = False) -> dict:
                     signal_results[symbol] = {"error": str(sig_exc)}
         except ImportError:
             logger.warning("analyst module not found — skipping signal computation")
+    # ── Foreign flow ────────────────────────────────────────────────────────
+    foreign_flow_results: dict = {}
+    if success_list:
+        try:
+            from config import get_settings as _get_settings
+            _cfg = _get_settings()
+            if _cfg.foreign_flow_enabled:
+                from modules.foreign_flow import fetch_flow_batch
+                logger.info("Fetching foreign flow for %d symbols", len(success_list))
+                foreign_flow_results = fetch_flow_batch(
+                    success_list, today_str, source
+                )
+                logger.info(
+                    "Foreign flow done -- success=%s, failed=%s",
+                    foreign_flow_results.get("success_count", 0),
+                    foreign_flow_results.get("failed_count", 0),
+                )
+        except Exception as ff_exc:
+            logger.warning("Foreign flow skipped: %s", ff_exc)
+
     # ── Predictions (TimesFM service) ─────────────────────────────────────
     prediction_results: dict = {}
     if success_list:
@@ -186,7 +229,123 @@ def run_eod_job(triggered_by: str = "scheduler", force: bool = False) -> dict:
         "duration_ms": duration_ms,
         "signals": signal_results,
         "predictions": prediction_results,
+        "gap_fill": gap_result,
     }
+
+
+# ── Gap detection and fill ───────────────────────────────────────────────────
+
+def _detect_gaps(
+    symbols: list[str],
+    lookback_days: int = GAP_LOOKBACK_DAYS,
+) -> dict[str, list[date]]:
+    """
+    Check the last N calendar days for missing price data in the DB.
+
+    Compares expected trading days (excluding weekends/holidays)
+    against actual dates in price_history for each symbol.
+
+    Args:
+        symbols:       List of stock tickers to check
+        lookback_days: Calendar days to look back (default 7)
+
+    Returns:
+        Dict of {symbol: [missing_date, ...]}. Only symbols with gaps
+        are included. Empty dict means no gaps found.
+    """
+    from modules.holiday import get_trading_days
+    from modules.storage import get_existing_price_dates
+
+    today = date.today()
+    start = today - timedelta(days=lookback_days)
+    yesterday = today - timedelta(days=1)
+
+    # Expected trading days (exclude today — today's data isn't fetched yet)
+    expected = set(get_trading_days(start, yesterday))
+    if not expected:
+        return {}
+
+    # Actual dates with data in DB
+    existing = get_existing_price_dates(symbols, start, yesterday)
+
+    gaps: dict[str, list[date]] = {}
+    for symbol in symbols:
+        sym = symbol.upper()
+        symbol_dates = existing.get(sym, set())
+        missing = sorted(expected - symbol_dates)
+        if missing:
+            gaps[sym] = missing
+    return gaps
+
+
+def _fill_gaps(
+    gaps: dict[str, list[date]],
+    source: str,
+) -> dict:
+    """
+    Backfill missing price data for symbols with gaps.
+
+    For each symbol, fetches the date range from the oldest gap
+    to the newest gap. Uses existing fetch_price_history (supports
+    date ranges) + upsert. Also backfills foreign_flow if enabled.
+
+    Args:
+        gaps:   Dict of {symbol: [missing_date, ...]}
+        source: Data source (e.g. 'VCI')
+
+    Returns:
+        Summary dict with filled/failed counts and details.
+    """
+    if not gaps:
+        return {"filled": 0, "failed": 0, "details": []}
+
+    filled = 0
+    failed = 0
+    details = []
+
+    for symbol, missing_dates in gaps.items():
+        start_str = min(missing_dates).isoformat()
+        end_str = max(missing_dates).isoformat()
+        try:
+            df = fetch_price_history(symbol, start_str, end_str, source)
+            rows = upsert_price_history(df, symbol, source)
+            logger.info(
+                "Gap-fill OK: %s — %d rows (%s to %s, %d gap dates)",
+                symbol, rows, start_str, end_str, len(missing_dates),
+            )
+            filled += 1
+            details.append({
+                "symbol": symbol, "rows": rows,
+                "gap_dates": len(missing_dates), "status": "ok",
+            })
+        except Exception as exc:
+            logger.warning("Gap-fill FAILED: %s — %s", symbol, exc)
+            failed += 1
+            details.append({
+                "symbol": symbol, "rows": 0,
+                "gap_dates": len(missing_dates), "status": "error",
+                "error": str(exc),
+            })
+
+    # Foreign flow gap-fill (non-critical)
+    try:
+        from config import get_settings as _gap_settings
+        if _gap_settings().foreign_flow_enabled:
+            from modules.foreign_flow import fetch_and_store as _ff_gap_store
+            for symbol, missing_dates in gaps.items():
+                try:
+                    _ff_gap_store(
+                        symbol,
+                        min(missing_dates).isoformat(),
+                        max(missing_dates).isoformat(),
+                        source,
+                    )
+                except Exception:
+                    pass  # already logged inside fetch_and_store
+    except Exception:
+        pass
+
+    return {"filled": filled, "failed": failed, "details": details}
 
 
 # ── Pipeline fetch ───────────────────────────────────────────────────────────

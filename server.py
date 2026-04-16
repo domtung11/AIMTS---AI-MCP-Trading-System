@@ -15,6 +15,11 @@ from modules.predictor import (
     get_latest_predictions,
     check_service_health as _check_timesfm_health,
 )
+from modules.foreign_flow import (
+    get_latest_flow,
+    fetch_and_store as _ff_fetch_and_store,
+    compute_flow_signals as _ff_compute_signals,
+)
 
 # Fix Windows encoding FIRST before anything else
 os.environ["PYTHONIOENCODING"] = "utf-8"
@@ -282,6 +287,66 @@ def clear_ohlcv_cache(symbol: str = "") -> str:
         )
 
 
+def _onboard_symbol(symbol: str, source: str = "VCI") -> dict:
+    """Fetch full history for a newly added watchlist symbol.
+
+    Onboarding fetches:
+      - 1100 days (~3 years) of OHLCV for TimesFM predictions
+      - 100 days of foreign flow for streak/signal computation
+      - Initial RSI/MACD signal computation
+
+    All steps are best-effort — failures are logged but do not
+    prevent the symbol from being added to the watchlist.
+
+    Args:
+        symbol: Stock ticker
+        source: Data source (default VCI)
+
+    Returns:
+        Dict with price_rows, ff_rows, signals summary.
+    """
+    from datetime import date, timedelta
+    from modules.fetcher import fetch_price_history as _ob_fetch
+    from modules.storage import upsert_price_history as _ob_upsert
+
+    today = date.today()
+    result = {"symbol": symbol.upper(), "price_rows": 0, "ff_rows": 0, "signals": None}
+
+    # 1. Price history (~3 years for TimesFM)
+    start = (today - timedelta(days=1100)).isoformat()
+    end = today.isoformat()
+    try:
+        df = _ob_fetch(symbol, start, end, source)
+        rows = _ob_upsert(df, symbol, source)
+        result["price_rows"] = rows
+        logger.info("Onboard: %s — %d price rows fetched", symbol, rows)
+    except Exception as exc:
+        logger.warning("Onboard price fetch failed for %s: %s", symbol, exc)
+
+    # 2. Foreign flow (100 days)
+    try:
+        from config import get_settings as _ob_settings
+        if _ob_settings().foreign_flow_enabled:
+            from modules.foreign_flow import fetch_and_store as _ob_ff
+            ff_start = (today - timedelta(days=100)).isoformat()
+            ff = _ob_ff(symbol, ff_start, end, source)
+            result["ff_rows"] = ff.get("rows_saved", 0)
+            logger.info("Onboard: %s — %d FF rows fetched", symbol, result["ff_rows"])
+    except Exception as exc:
+        logger.warning("Onboard FF fetch failed for %s: %s", symbol, exc)
+
+    # 3. Initial RSI/MACD signals
+    try:
+        from modules.analyst import compute_signals as _ob_signals
+        sig = _ob_signals(symbol, force=True)
+        result["signals"] = sig.get("summary", "computed")
+        logger.info("Onboard: %s — signals computed: %s", symbol, result["signals"])
+    except Exception as exc:
+        logger.warning("Onboard signals failed for %s: %s", symbol, exc)
+
+    return result
+
+
 @mcp.tool()
 def add_to_watchlist(symbol: str) -> str:
     """
@@ -294,7 +359,10 @@ def add_to_watchlist(symbol: str) -> str:
         JSON with status ('added' | 'already_exists'), symbol, and current watchlist.
     """
     result = add_symbol(symbol)
-    return json.dumps(result, ensure_ascii=False)
+    if result["status"] == "added":
+        onboard = _onboard_symbol(symbol)
+        result["onboarding"] = onboard
+    return json.dumps(result, ensure_ascii=False, default=str)
 
 
 @mcp.tool()
@@ -489,6 +557,32 @@ def analyze_symbol(symbol: str) -> str:
             f"({prediction_block.get('confidence', '?')}%)"
         )
 
+    # Foreign flow data (from DB — no API call)
+    foreign_flow_block = None
+    try:
+        ff_rows = get_latest_flow(symbol, days=7)
+        if ff_rows:
+            latest_ff = ff_rows[0]
+            foreign_flow_block = {
+                "net_volume":   latest_ff.get("net_volume"),
+                "net_value":    float(latest_ff["net_value"]) if latest_ff.get("net_value") is not None else None,
+                "signal_label": latest_ff.get("signal_label", "N/A"),
+                "streak_days":  latest_ff.get("streak_days", 0),
+                "room_pct":     float(latest_ff["room_pct"]) if latest_ff.get("room_pct") is not None else None,
+                "foreign_pct":  float(latest_ff["foreign_pct"]) if latest_ff.get("foreign_pct") is not None else None,
+                "relative_mag": float(latest_ff["relative_mag"]) if latest_ff.get("relative_mag") is not None else None,
+                "flow_date":    str(latest_ff.get("flow_date", "N/A")),
+            }
+    except Exception as ff_exc:
+        logger.debug("No foreign flow data for %s: %s", symbol, ff_exc)
+
+    ff_summary = ""
+    if foreign_flow_block and foreign_flow_block.get("signal_label") != "N/A":
+        ff_summary = (
+            f" | FF={foreign_flow_block['signal_label']}"
+            f"({foreign_flow_block.get('streak_days', 0)}d)"
+        )
+
     result = {
         "symbol": symbol.upper(),
         "price": {
@@ -510,11 +604,13 @@ def analyze_symbol(symbol: str) -> str:
             "signal_date":  str(macd.get("signal_date", "N/A")),
         },
         "prediction": prediction_block,
+        "foreign_flow": foreign_flow_block,
         "summary": (
             f"{symbol.upper()} close={price.get('close', '?')} | "
             f"RSI={rsi.get('value', '?')}({rsi.get('signal_label', '?')}) | "
             f"MACD={macd.get('signal_label', '?')}"
             f"{pred_summary}"
+            f"{ff_summary}"
         ),
     }
 
@@ -663,6 +759,56 @@ def get_predictions(symbol: str, days: int = 7) -> str:
         ensure_ascii=False,
         default=str,
     )
+
+
+@mcp.tool()
+def get_foreign_flow(symbol: str, days: int = 30) -> str:
+    """
+    Return foreign flow data for a symbol from the last N days.
+
+    Shows daily foreign buy/sell volumes, net flow, signal labels
+    (STRONG_INFLOW/INFLOW/OUTFLOW/STRONG_OUTFLOW/NEUTRAL),
+    streak days, room %, and relative magnitude.
+
+    Args:
+        symbol: Stock ticker e.g. 'VCB', 'FPT'
+        days:   Number of days to look back (default 30)
+    """
+    rows = get_latest_flow(symbol, days=days)
+    return json.dumps(
+        {
+            "symbol": symbol.upper(),
+            "days": days,
+            "count": len(rows),
+            "flows": rows,
+        },
+        ensure_ascii=False,
+        default=str,
+    )
+
+
+@mcp.tool()
+def fetch_foreign_flow_history(
+    symbol: str, start: str, end: str, source: str = "VCI",
+) -> str:
+    """
+    Fetch and store historical foreign flow data for a symbol.
+
+    Retrieves daily foreign buy/sell data from vnstock API and saves
+    to the foreign_flow table. Then computes signal labels for the
+    most recent date. Use for initial backfill or manual data refresh.
+
+    Args:
+        symbol: Stock ticker e.g. 'VCB'
+        start:  Start date YYYY-MM-DD
+        end:    End date YYYY-MM-DD
+        source: Data source (VCI or CAFEF; KBS unsupported)
+    """
+    result = _ff_fetch_and_store(symbol, start, end, source)
+    if result.get("rows_saved", 0) > 0:
+        sig = _ff_compute_signals(symbol, force=True)
+        result["signal"] = sig
+    return json.dumps(result, ensure_ascii=False, default=str)
 
 
 @mcp.tool()
