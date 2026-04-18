@@ -108,7 +108,18 @@ ff_relative_mag: response["foreign_flow"]["relative_mag"]    // float >= 0 (rati
 
 If `response["foreign_flow"]` **is null**, set all `ff_*` fields to `null`. This is a valid state.
 
-> **Note:** Normalize `rsi_label` and `macd_label` to UPPERCASE before storing (e.g., `"bullish_cross"` → `"BULLISH_CROSS"`). Normalize `pred_direction` and `ff_label` to UPPERCASE as well. This prevents label-matching failures in later steps.
+If `response["volume"]` is **not null**, also record:
+```
+vol_label:        response["volume"]["signal_label"]       // "STRONG_BULLISH" | "BULLISH" | "NEUTRAL" | "BEARISH" | "STRONG_BEARISH"
+vol_streak:       response["volume"]["streak_days"]        // integer (+bullish, -bearish)
+vol_ratio_20d:    response["volume"]["volume_ratio_20d"]   // float >= 0 (today vs 20d avg)
+vol_ratio_10d:    response["volume"]["volume_ratio_10d"]   // float >= 0 (today vs 10d avg, display)
+vol_change_pct:   response["volume"]["price_change_pct"]   // float (today's % change vs prev close)
+```
+
+If `response["volume"]` **is null**, set all `vol_*` fields to `null`. This is a valid state.
+
+> **Note:** Normalize `rsi_label`, `macd_label`, `pred_direction`, `ff_label`, and `vol_label` to UPPERCASE before storing (e.g., `"bullish"` → `"BULLISH"`, `"bullish_cross"` → `"BULLISH_CROSS"`). This prevents label-matching failures in later steps.
 
 If a call fails for any symbol, record `{ symbol: <symbol>, error: true }` and **continue to the next symbol**.
 
@@ -116,92 +127,38 @@ If a call fails for any symbol, record `{ symbol: <symbol>, error: true }` and *
 
 ## STEP 3 — Score and rank symbols
 
-For every **non-errored** symbol from Step 2, compute a score using this exact formula.
-**Max possible score: 100.** Weight distribution: RSI 25%, MACD 15%, Prediction 30%, Foreign Flow 15%, Alignment 15%.
+Call `rank_watchlist(top_k=10)`. The tool returns the watchlist scored,
+sorted by composite score descending, with errored symbols separated.
+
+Use the returned fields directly. Do NOT recompute the formula — `modules/scoring.py`
+is the single source of truth (Sprint 7).
+
+For each entry in `ranked`, you get:
 
 ```
-# ── A: RSI Extremity (0–25 pts) ──────────────────────────────────
-rsi_score = abs(rsi_value - 50) * 0.5
-
-# ── B: MACD Crossover (0–15 pts) ─────────────────────────────────
-if macd_label in ("BULLISH_CROSS", "BEARISH_CROSS"):
-    macd_score = 15
-else:
-    macd_score = 0
-
-# ── C: Prediction Composite (0–30 pts) ───────────────────────────
-if pred_direction is null or pred_direction == "NEUTRAL" or pred_change_pct is null:
-    pred_score = 0
-else:
-    # C1 — Confidence-weighted magnitude (0–15 pts)
-    capped_move = min(abs(pred_change_pct), 5.0)
-    c1 = capped_move * (pred_confidence / 100) * 3
-
-    # C2 — Forecast precision (0–8 pts)
-    if pred_range_low is not null and pred_range_high is not null and close > 0:
-        ci_spread_pct = (pred_range_high - pred_range_low) / close * 100
-        c2 = min(max(0, 8 - ci_spread_pct * 0.8), 8)
-    else:
-        c2 = 0
-
-    # C3 — Confidence floor (0–7 pts)
-    c3 = pred_confidence * 0.07
-
-    pred_score = min(c1 + c2 + c3, 30)
-
-# ── D: Foreign Flow (0–15 pts) ───────────────────────────────────
-if ff_label is null or ff_label == "NEUTRAL":
-    ff_score = 0
-elif ff_label in ("STRONG_INFLOW", "STRONG_OUTFLOW"):
-    ff_score = 15
-elif ff_label in ("INFLOW", "OUTFLOW"):
-    ff_score = 8
-else:
-    ff_score = 0
-
-# ── E: Signal Alignment Bonus (0–15 pts) ─────────────────────────
-alignment_score = 0
-if pred_direction is not null and pred_direction != "NEUTRAL":
-    rsi_agrees = (pred_direction == "BULLISH" and rsi_value < 40) or
-                 (pred_direction == "BEARISH" and rsi_value > 60)
-    macd_agrees = (pred_direction == "BULLISH" and macd_label == "BULLISH_CROSS") or
-                  (pred_direction == "BEARISH" and macd_label == "BEARISH_CROSS")
-    ff_agrees = (pred_direction == "BULLISH" and ff_label in ("INFLOW", "STRONG_INFLOW")) or
-                (pred_direction == "BEARISH" and ff_label in ("OUTFLOW", "STRONG_OUTFLOW"))
-
-    agreements = sum([rsi_agrees, macd_agrees, ff_agrees])
-    if agreements >= 3:
-        alignment_score = 15
-    elif agreements == 2:
-        alignment_score = 10
-    elif agreements == 1:
-        alignment_score = 5
-
-# ── FINAL ─────────────────────────────────────────────────────────
-score = min(rsi_score + macd_score + pred_score + ff_score + alignment_score, 100)
-score = round(score, 2)
+{
+  "symbol": "VCB",
+  "raw":      { rsi_value, rsi_label, macd_label, pred_direction, pred_confidence,
+                pred_forecast_5d, pred_range_low, pred_range_high, ff_label, ff_streak,
+                ff_room_pct, ff_foreign_pct, ff_relative_mag, vol_label, vol_streak,
+                vol_ratio_20d, vol_ratio_10d, vol_change_pct, close, date, ... },
+  "derived":  { pred_target_5d, pred_change_pct, score (0-100),
+                score_breakdown { rsi, macd, pred, ff, vol, alignment },
+                alignment_detail { rsi_agrees, macd_agrees, ff_agrees, vol_agrees, agreements } },
+  "conflicts": [ { type, description, severity }, ... ],
+  "validation_status": "clean" | "fixed" | "errored",
+  "short_gate_tech_pass": bool   // true iff RSI>70 AND MACD=BEARISH_CROSS (news still required)
+}
 ```
 
-**Worked examples:**
-- Symbol VCB: rsi_value=32.50, macd_label="BULLISH_CROSS", pred_direction="BULLISH", pred_confidence=85.0, pred_change_pct=3.20, pred_range_low=92000, pred_range_high=98000, close=95000, ff_label="STRONG_INFLOW", ff_streak=5
-  → A: 8.75, B: 15
-  → C: c1=3.20*0.85*3=8.16, c2=min(max(0,8-6.32*0.8),8)=2.94, c3=85*0.07=5.95 → pred_score=17.05
-  → D: ff_label=STRONG_INFLOW → 15
-  → E: rsi<40 agrees, macd agrees, ff agrees → 3 agreements → 15
-  → score = min(8.75+15+17.05+15+15, 100) = **70.80**
-- Symbol MWG: rsi=52, macd=NEUTRAL, pred=BULLISH(60%), pred_change=0.30, ff_label="INFLOW"
-  → A: 1.00, B: 0, C: 4.74, D: 8, E: 1 agreement → 5
-  → score = **18.74**
-- Symbol HPG: rsi=28, macd=BULLISH_CROSS, pred=null, ff_label="NEUTRAL"
-  → A: 11.00, B: 15, C: 0, D: 0, E: 0
-  → score = **26.00**
-- Symbol FPT: rsi=48, macd=NEUTRAL, pred=BULLISH(90%), pred_change=4.50, ff_label="STRONG_OUTFLOW"
-  → A: 1.00, B: 0, C: 23.14, D: 15, E: ff disagrees → 0
-  → score = **39.14**
+The response also includes `errored` (symbols with no usable data) and
+`cross_agent_conflicts` (always empty in single-process mode; populated by orchestrator v4).
 
-Sort all symbols by `score` descending.
-Errored symbols go at the end with `score: null`.
-Take the top `min(10, len(symbols_list))` non-errored symbols — this is the **ranked_list**.
+> **What about score ranges?** RSI 0-25, MACD 0-15, Pred 0-20, FF 0-15, Vol 0-10,
+> Alignment 0-15 → max 100. See `modules/scoring.py` if you need the exact formula.
+
+Use `ranked` as the **ranked_list** for downstream steps. Take the first
+`min(10, len(ranked))` entries.
 
 ---
 
@@ -224,43 +181,30 @@ volumes:       [row["volume"] for row in response["data"]]
 
 ## STEP 5 — Fetch latest news from database
 
-Call `query_db` with the following SQL:
+Call `select_news_for_dashboard(limit=10)`. The tool runs the mechanical
+filters from Sprint 7 (`modules/news_filter.py`):
+- Pass 1 (recency): expands 48h → 72h → 7d window until enough articles
+- Pass 2 (source diversity): caps max 4 articles per source_site
+- Formats `published_at` as `"DD/MM/YYYY HH:MM"` (already done — never ISO)
+- Attaches `matched_symbol` via the same regex used at crawl time
 
-```sql
-SELECT id, symbol, title, source_site, url, published_at, summary, category
-FROM news_articles
-ORDER BY published_at DESC NULLS LAST
-LIMIT 60
+Use the returned `articles` array directly. Each entry has:
+```
+{ rank, title, source_site, url, published_at, summary, category,
+  symbol, matched_symbol }
 ```
 
-From the returned rows (`response["data"]`), select the **10 most important and recent** headlines using a two-pass approach:
+Also returned: `window_used` ∈ `{"48h", "72h", "7d"}` so you can mention
+the time horizon in `NEWS_SENTIMENT` if relevant.
 
-**Pass 1 — Recency filter:**
-- Keep only articles with `published_at` within the **last 48 hours**
-- If fewer than 10 remain, expand to **72 hours**; still fewer, expand to **7 days**
-- If still fewer than 10, use all available
+**Your remaining job (judgment, not math)**: decide which of the returned
+headlines are most market-moving. The tool already capped per-source diversity
+and applied recency, but it did NOT rank by impact (earnings vs. M&A vs.
+generic) — that's still your call. If you want fewer than 10 in the final
+dashboard, drop the lowest-impact entries.
 
-**Pass 2 — Importance ranking** (from the recency-filtered pool):
-1. **Impact level** — prioritize market-moving news: earnings reports, M&A, policy changes, regulatory actions, macroeconomic data
-2. **Relevance to watchlist** — prefer articles with a non-null `symbol` matching a watchlist symbol
-3. **Source diversity** — do not select more than 4 articles from any single `source_site`
-
-Select the top 10 from this ranked pool.
-
-For each selected headline, format `published_at` as `"DD/MM/YYYY HH:MM"` (convert from ISO if needed).
-
-Record:
-```
-rank:         1..10
-title:        article title
-source_site:  source domain string
-url:          article URL
-published_at: "DD/MM/YYYY HH:MM"   ← always this format, never ISO
-symbol:       matched watchlist symbol, or null
-summary:      article summary if available, else null
-```
-
-If `response["data"]` is empty or `query_db` fails, set `NEWS_DATA = []` and skip Steps 6 and 8.
+If `articles` is empty (no news in 7d, or query_db failed), set `NEWS_DATA = []`
+and skip Steps 6 and 8. Check the response's `error` field for diagnostics.
 
 ---
 
@@ -327,74 +271,98 @@ If predictions are all null but news is available:
 
 Adopt the persona of a **Senior Vietnamese Stock Trader with 20+ years of experience** in swing trading and positional trading, with deep knowledge of Vietnamese market microstructure, sector rotation, and price action.
 
-Review all data from Steps 2–8. Generate **1 to 5 trade setups**. Only include setups where conviction is **5/10 or higher (integer)**. If no symbols qualify, set `TRADE_SETUPS = []`.
+Review all data from Steps 2–8. Generate **1 to 5 trade setups**. Only include setups where the tool returns `valid: true`. If no symbols qualify, set `TRADE_SETUPS = []`.
 
 **Only use symbols present in `SYMBOLS_DATA`.** Do not invent symbols.
 
-For each setup, populate all fields:
+This step has TWO phases: judgment (you) → validation (tool). Don't merge them.
+
+---
+
+### Phase A — Judgment (your job, no tool call)
+
+For each candidate symbol, decide:
+
+| Field | What to pick | How |
+|---|---|---|
+| `symbol` | one from `SYMBOLS_DATA` | composite score + your read of S/R |
+| `direction` | `"LONG"` or `"SHORT"` | RSI/MACD/Pred posture + price action |
+| `type` | `"SWING"` (3-5 trading days) or `"POSITIONAL"` (2-4 weeks) | timeframe of thesis |
+| `timeframe` | Vietnamese e.g. `"3-5 ngày"`, `"2-4 tuần"` | matches `type` |
+| `entry` | number | from Step 4 OHLCV — pick a real S/R level, not the closing price |
+| `entry_type` | `"market"` \| `"limit"` \| `"breakout"` | how you'd execute |
+| `sl` | number | LONG: below recent swing low. SHORT: above recent swing high. Must NOT equal entry. |
+| `tp1` | number | Conservative target — usually next S/R |
+| `tp2` | number | Ambitious target — must be beyond tp1 in same direction |
+| `base_conviction` | INTEGER 1-10 | your raw read BEFORE Pred/FF/Vol adjustments. Be honest — adjustments will add/subtract |
+
+You ALSO write the narrative fields (`entry_note`, `reasoning`, `invalidation`,
+`technicals`, `prediction`, `fundamentals`) — these stay fully in your hands;
+they're not part of the validation tool. Format them as before.
+
+---
+
+### Phase B — Validation (call the tool)
+
+For each candidate, call:
 
 ```
-symbol:        symbol from SYMBOLS_DATA
-direction:     "LONG" or "SHORT"
-type:          "SWING" (3-5 trading days) or "POSITIONAL" (2-4 weeks)
-timeframe:     expected holding period in Vietnamese (e.g., "3-5 ngày", "2-4 tuần")
-entry:         entry price as a number (based on support/resistance from Step 4 OHLCV data)
-entry_type:    "market" | "limit" | "breakout"
-entry_note:    1-sentence entry instruction in Vietnamese
-sl:            stop loss price as a number
-               LONG constraint: sl MUST be strictly less than entry
-               SHORT constraint: sl MUST be strictly greater than entry
-               If sl would equal entry, discard this setup entirely.
-tp1:           first take profit (conservative); must be strictly greater than entry for LONG, less for SHORT
-tp2:           second take profit (ambitious); must be beyond tp1 in same direction
-rr:            risk:reward ratio string "1:X.X"
-               Formula for LONG:  abs(tp1 - entry) / abs(entry - sl)
-               Formula for SHORT: abs(entry - tp1) / abs(sl - entry)
-               Round to 1 decimal place. Minimum acceptable R:R = 1.2.
-               If calculated R:R < 1.2, discard this setup.
-score:         conviction score — INTEGER from 1 to 10, no decimals
-position_pct:  portfolio allocation — use EXACTLY one of: 2, 3, or 5
-               score 8-10 → 5 | score 6-7 → 3 | score 5 → 2
-reasoning:     2-4 sentences in Vietnamese referencing technicals, fundamentals, AND AI prediction
-               (or note absence of news/prediction if unavailable)
-invalidation:  1 sentence in Vietnamese describing what invalidates the setup
-technicals:    brief summary including prediction + foreign flow: "RSI: X.XX (label), MACD: label, TimesFM: DIRECTION (XX.X%), Khoi ngoai: LABEL (Xd, room XX.X%)" or omit absent components
-prediction:    "TimesFM: DIRECTION (XX.X%), 5d target: XX.XX" or null if pred_direction is null
-fundamentals:  brief news sentiment summary, or null if no news matched this symbol
+compute_trade_setup_metrics(
+  symbol=<your pick>,
+  direction=<LONG|SHORT>,
+  entry=<your pick>, sl=<your pick>, tp1=<your pick>, tp2=<your pick>,
+  base_conviction=<your 1-10 integer>,
+  pred_direction=<from bundle.raw>,
+  pred_confidence=<from bundle.raw>,
+  ff_label=<from bundle.raw>,
+  ff_relative_mag=<from bundle.raw>,
+  vol_label=<from bundle.raw>,
+  vol_ratio_20d=<from bundle.raw>,
+  rsi_value=<from bundle.raw>,
+  rsi_label=<from bundle.raw>,
+  macd_label=<from bundle.raw>,
+  news_negative_count=<count of NEGATIVE-sentiment matched news for this symbol>,
+)
 ```
 
-**Conviction adjustment from AI prediction:**
-- If `pred_direction` aligns with trade direction (BULLISH→LONG or BEARISH→SHORT) AND `pred_confidence` > 60 → add +1 to score (max 10)
-- If `pred_direction` contradicts trade direction (BEARISH→LONG or BULLISH→SHORT) AND `pred_confidence` > 70 → subtract -1 from score (min 1)
-- If `pred_direction` is null or NEUTRAL → no adjustment
-
-**Conviction adjustment from Foreign Flow:**
-- If `ff_label` is `STRONG_INFLOW` and trade direction is LONG → add +1 to score (max 10)
-- If `ff_label` is `STRONG_OUTFLOW` and trade direction is SHORT → add +1 to score (max 10)
-- If `ff_relative_mag` > 2.0 → note "phien dot bien khoi ngoai" in reasoning field
-- If `ff_label` is null or NEUTRAL → no adjustment
-
-**SHORT setup gate (all three required, no exceptions):**
-- RSI > 70 (overbought)
-- MACD label = "BEARISH_CROSS"
-- At least one matched news article with sentiment = "NEGATIVE"
-
-> Note: TimesFM BEARISH prediction and STRONG_OUTFLOW foreign flow can optionally **reinforce** a SHORT setup (boost conviction) but are NOT required to pass the gate.
-
-**Worked example (LONG with prediction):**
+Tool response shape:
+```json
+{
+  "symbol": "FPT", "direction": "LONG", "valid": true,
+  "rr": "1:1.4", "rr_value": 1.4, "passes_min_rr": true,
+  "passes_short_gate": null,        // null for LONG; bool for SHORT
+  "tp2_valid": true,
+  "base_conviction": 7, "adjusted_score": 8, "position_pct": 5,
+  "conviction_notes": ["TimesFM aligned (+1)", "STRONG_INFLOW aligned (+1)"],
+  "error_msg": null
+}
 ```
-symbol: "FPT", direction: "LONG", type: "SWING", timeframe: "3-5 ngày",
-entry: 145.0, entry_type: "limit", entry_note: "Mua tại vùng hỗ trợ 144-145",
-sl: 140.0, tp1: 152.0, tp2: 158.0,
-rr: "1:1.4"  // abs(152-145)/abs(145-140) = 7/5 = 1.4
-score: 8, position_pct: 5,
-  // base conviction 7, +1 from TimesFM BULLISH (72.5%) aligning with LONG = 8
-reasoning: "RSI 35 gần vùng quá bán, MACD vừa cắt lên cho thấy đà tăng ngắn hạn. TimesFM dự báo BULLISH với độ tin cậy 72.5%, mục tiêu 5 ngày 152.3 — củng cố quan điểm mua. Lợi nhuận Q1 vượt kỳ vọng 15% hỗ trợ cơ bản tích cực. Vùng hỗ trợ 144-145 được kiểm tra 3 lần trong 30 ngày qua.",
-invalidation: "Phá vỡ hỗ trợ 140 với khối lượng lớn hơn trung bình 30 ngày.",
-technicals: "RSI: 35.20 (OVERSOLD), MACD: BULLISH_CROSS, TimesFM: BULLISH (72.5%)",
-prediction: "TimesFM: BULLISH (72.5%), 5d target: 152.3",
-fundamentals: "Lợi nhuận Q1 vượt kỳ vọng 15%"
+
+**If `valid: false`** → discard the setup. Read `error_msg` to learn why
+(R:R too low, sl==entry, SHORT gate failed, adjusted_score < 5, etc.).
+
+**If `valid: true`** → use the returned `rr`, `adjusted_score` (as `score`),
+`position_pct`, and `conviction_notes` directly. Optionally weave the
+`conviction_notes` Vietnamese tags (`"phien dot bien khoi ngoai"`,
+`"khoi luong dot bien"`, `"khoi luong chua xac nhan"`) into your `reasoning`.
+
+> **The tool's contract**: `base_conviction` is the integer you commit BEFORE
+> calling. The tool adjusts ±1 per Pred/FF/Vol rule, then clamps to [1, 10].
+> Don't try to second-guess by passing a higher base — the formula is
+> `modules/scoring.py::apply_conviction_adjustments`, fully deterministic.
+
+**Final setup schema** (after Phase A + B):
 ```
+symbol, direction, type, timeframe, entry, entry_type, entry_note,
+sl, tp1, tp2,
+rr,             ← from tool
+score,          ← from tool's adjusted_score
+position_pct,   ← from tool
+reasoning, invalidation, technicals, prediction, fundamentals
+```
+
+Where `technicals` follows the format:
+`"RSI: X.XX (label), MACD: label, TimesFM: DIRECTION (XX.X%), Khoi ngoai: LABEL (Xd, room XX.X%), Vol: LABEL (X.XXx)"` (omit absent components).
 
 Sort setups by `score` descending. Store as `TRADE_SETUPS`.
 
@@ -597,17 +565,20 @@ const DASHBOARD_DATE = "07/04/2026";
     .group-rsi  { background: #dbeafe; color: #1e40af; border-color: #93c5fd !important; }
     .group-macd { background: #dcfce7; color: #166534; border-color: #86efac !important; }
     .group-ff   { background: #fef9c3; color: #854d0e; border-color: #fde047 !important; }
+    .group-vol  { background: #ffedd5; color: #9a3412; border-color: #fdba74 !important; }
     .group-pred { background: #ede9fe; color: #5b21b6; border-color: #c4b5fd !important; }
 
     /* Column background tinting */
     th:nth-child(5), th:nth-child(6), td:nth-child(5), td:nth-child(6) { background-color: #eff6ff; }
     th:nth-child(7), th:nth-child(8), td:nth-child(7), td:nth-child(8) { background-color: #f0fdf4; }
     th:nth-child(9), th:nth-child(10), th:nth-child(11), td:nth-child(9), td:nth-child(10), td:nth-child(11) { background-color: #fefce8; }
-    th:nth-child(n+12), td:nth-child(n+12) { background-color: #faf5ff; }
+    th:nth-child(12), th:nth-child(13), th:nth-child(14), td:nth-child(12), td:nth-child(13), td:nth-child(14) { background-color: #fff7ed; }
+    th:nth-child(n+15), td:nth-child(n+15) { background-color: #faf5ff; }
     tr:hover td:nth-child(5), tr:hover td:nth-child(6) { background-color: #dbeafe; }
     tr:hover td:nth-child(7), tr:hover td:nth-child(8) { background-color: #dcfce7; }
     tr:hover td:nth-child(9), tr:hover td:nth-child(10), tr:hover td:nth-child(11) { background-color: #fef9c3; }
-    tr:hover td:nth-child(n+12) { background-color: #ede9fe; }
+    tr:hover td:nth-child(12), tr:hover td:nth-child(13), tr:hover td:nth-child(14) { background-color: #ffedd5; }
+    tr:hover td:nth-child(n+15) { background-color: #ede9fe; }
     .num { font-variant-numeric: tabular-nums; }
 
     /* Signal chips */
@@ -635,6 +606,13 @@ const DASHBOARD_DATE = "07/04/2026";
     .sig-ff-outflow        { background: #fecaca; color: #991b1b; }
     .sig-ff-strong-outflow { background: #fee2e2; color: #991b1b; font-weight: 700; }
     .sig-ff-neutral        { background: #f1f5f9; color: #64748b; }
+
+    /* Volume Confirmation chips */
+    .sig-vol-strong-bullish { background: #bbf7d0; color: #166534; font-weight: 700; }
+    .sig-vol-bullish        { background: #d1fae5; color: #065f46; }
+    .sig-vol-bearish        { background: #fecaca; color: #991b1b; }
+    .sig-vol-strong-bearish { background: #fee2e2; color: #991b1b; font-weight: 700; }
+    .sig-vol-neutral        { background: #f1f5f9; color: #64748b; }
 
     /* Sentiment chips (news) */
     .sig-positive { background: #dcfce7; color: #166534; }
@@ -750,6 +728,7 @@ const DASHBOARD_DATE = "07/04/2026";
               <th colspan="2" class="group-rsi">RSI</th>
               <th colspan="2" class="group-macd">MACD</th>
               <th colspan="3" class="group-ff">Khối Ngoại</th>
+              <th colspan="3" class="group-vol">Khối Lượng</th>
               <th colspan="4" class="group-pred">Dự báo Time Series</th>
             </tr>
             <tr>
@@ -764,6 +743,9 @@ const DASHBOARD_DATE = "07/04/2026";
               <th>Tín hiệu KN</th>
               <th>Chuỗi</th>
               <th>Cường độ</th>
+              <th>Tín hiệu Vol</th>
+              <th>Vol/20d</th>
+              <th>Chuỗi Vol</th>
               <th>Xu hướng</th>
               <th>Độ tin cậy</th>
               <th>Giá dự báo 5 phiên</th>
@@ -904,6 +886,20 @@ const FF_VI = {
   STRONG_OUTFLOW: "Bán ròng mạnh",
   NEUTRAL:        "Trung tính"
 };
+const VOL_CSS = {
+  STRONG_BULLISH: "sig-vol-strong-bullish",
+  BULLISH:        "sig-vol-bullish",
+  BEARISH:        "sig-vol-bearish",
+  STRONG_BEARISH: "sig-vol-strong-bearish",
+  NEUTRAL:        "sig-vol-neutral"
+};
+const VOL_VI = {
+  STRONG_BULLISH: "Tăng mạnh",
+  BULLISH:        "Tăng có lực",
+  BEARISH:        "Giảm có lực",
+  STRONG_BEARISH: "Giảm mạnh",
+  NEUTRAL:        "Chưa xác nhận"
+};
 const SENTIMENT_CSS = {
   POSITIVE: "sig-positive",
   NEGATIVE: "sig-negative",
@@ -937,7 +933,7 @@ function renderTable() {
   SYMBOLS_DATA.forEach((row, i) => {
     const tr = document.createElement("tr");
     if (row.error) {
-      tr.innerHTML = `<td>${i+1}</td><td class="sym">${row.symbol}</td><td colspan="13"><span class="sig sig-error">Không có dữ liệu</span></td>`;
+      tr.innerHTML = `<td>${i+1}</td><td class="sym">${row.symbol}</td><td colspan="16"><span class="sig sig-error">Không có dữ liệu</span></td>`;
     } else {
       const rCss = SIG_CSS[row.rsi_label]  || "sig-neutral";
       const mCss = SIG_CSS[row.macd_label] || "sig-neutral";
@@ -948,6 +944,11 @@ function renderTable() {
       const ffStreak = row.ff_streak != null ? (row.ff_streak > 0 ? "+" : "") + row.ff_streak + "d" : "\u2014";
       const ffMag = row.ff_relative_mag != null ? row.ff_relative_mag.toFixed(2) + "x" : "\u2014";
       const ffMagCls = row.ff_relative_mag != null && row.ff_relative_mag > 2.0 ? "num-negative" : "";
+      const vCss = row.vol_label ? (VOL_CSS[row.vol_label] || "sig-vol-neutral") : "sig-vol-neutral";
+      const vLbl = row.vol_label ? (VOL_VI[row.vol_label] || row.vol_label) : "\u2014";
+      const vRatio = row.vol_ratio_20d != null ? row.vol_ratio_20d.toFixed(2) + "x" : "\u2014";
+      const vRatioCls = row.vol_ratio_20d != null && row.vol_ratio_20d >= 2.0 ? "num-positive" : "";
+      const vStreak = row.vol_streak != null ? (row.vol_streak > 0 ? "+" : "") + row.vol_streak + "d" : "\u2014";
       const pCss = row.pred_direction ? (PRED_CSS[row.pred_direction] || "sig-ai-neutral") : "sig-ai-na";
       const pLbl = row.pred_direction ? (PRED_VI[row.pred_direction] || row.pred_direction) : "N/A";
       const pConf = row.pred_confidence != null ? row.pred_confidence.toFixed(1) + "%" : "—";
@@ -963,6 +964,9 @@ function renderTable() {
         <td><span class="sig ${ffCss}">${ffLbl}</span></td>
         <td class="num">${ffStreak}</td>
         <td class="num ${ffMagCls}">${ffMag}</td>
+        <td><span class="sig ${vCss}">${vLbl}</span></td>
+        <td class="num ${vRatioCls}">${vRatio}</td>
+        <td class="num">${vStreak}</td>
         <td><span class="sig ${pCss}">${pLbl}</span></td>
         <td class="num">${pConf}</td>
         <td class="num">${row.pred_target_5d != null ? row.pred_target_5d.toLocaleString("vi-VN") : "—"}</td>

@@ -36,19 +36,13 @@ Store the canonical list as `MASTER_SYMBOLS[]` with `N = len(MASTER_SYMBOLS)`.
 > **No hardcoded symbol count.** All subsequent logic uses `N`, never a literal number.
 
 **1.3 Batch allocation**
-Divide `MASTER_SYMBOLS[]` into 5 batches using dynamic sizing:
+Divide `MASTER_SYMBOLS[]` into 5 batches using `ceil(N / 5)` slicing.
+Batch E may have fewer symbols than the others — expected. If `N <= 5`,
+use 1 symbol per batch and skip empty batches.
 
-```
-batch_size = ceil(N / 5)
-Batch A: MASTER_SYMBOLS[0 : batch_size]
-Batch B: MASTER_SYMBOLS[batch_size : 2*batch_size]
-Batch C: MASTER_SYMBOLS[2*batch_size : 3*batch_size]
-Batch D: MASTER_SYMBOLS[3*batch_size : 4*batch_size]
-Batch E: MASTER_SYMBOLS[4*batch_size : N]
-```
-
-- Batch E may have fewer symbols than the others. This is expected.
-- If `N <= 5`, use 1 symbol per batch and skip empty batches (spawn fewer agents).
+> Reference implementation: `modules/orchestration.py::allocate_batches(symbols, n_batches=5)`.
+> Not exposed as an MCP tool (pure orchestrator concern). The agent contract
+> below uses `Batch A..E` labels regardless of how many actually spawn.
 
 Log the batch assignment table before proceeding:
 ```
@@ -144,125 +138,38 @@ ERROR HANDLING:
 | `ff_room_pct` | `response["foreign_flow"]["room_pct"]` | float 0-100 (% room remaining), or null |
 | `ff_foreign_pct` | `response["foreign_flow"]["foreign_pct"]` | float 0-100 (% of total volume), or null |
 | `ff_relative_mag` | `response["foreign_flow"]["relative_mag"]` | float >= 0 (ratio vs 20d avg), or null |
-| `score` | **set to 0** — orchestrator will recompute | agent value is ignored |
+| `vol_label` | `response["volume"]["signal_label"]` | STRONG_BULLISH / BULLISH / NEUTRAL / BEARISH / STRONG_BEARISH, or null |
+| `vol_streak` | `response["volume"]["streak_days"]` | integer (positive=bullish, negative=bearish), or null |
+| `vol_ratio_20d` | `response["volume"]["volume_ratio_20d"]` | float >= 0 (today vs 20d avg), or null |
+| `vol_ratio_10d` | `response["volume"]["volume_ratio_10d"]` | float >= 0 (today vs 10d avg, display), or null |
+| `vol_change_pct` | `response["volume"]["price_change_pct"]` | float (today's % vs prev close), or null |
+| `score` | **set to 0** — orchestrator overwrites from `get_dashboard_bundle()` | agent value is ignored |
 
 > If `response["prediction"]` is null, set ALL `pred_*` fields to null. This is a valid state.
 > If `response["foreign_flow"]` is null, set ALL `ff_*` fields to null. This is a valid state.
+> If `response["volume"]` is null, set ALL `vol_*` fields to null. This is a valid state.
 
 ---
 
-## SECTION 3 — SCORING FORMULA (AUTHORITATIVE)
+## SECTION 3 — SCORING (delegated to bundle tool)
 
-> **This formula is authoritative. The orchestrator recomputes score for every symbol. Agent-provided scores are discarded.**
-> **Max possible score: 100.** Weight distribution: RSI 25%, MACD 15%, Prediction 30%, Foreign Flow 15%, Alignment 15%.
+> **Scoring is authoritative in `modules/scoring.py` (Sprint 7).**
+> The orchestrator does NOT compute the formula by hand anymore.
 
-```
-# ── A: RSI Extremity (0–25 pts) ──────────────────────────────────
-rsi_score = abs(rsi_value - 50) * 0.5
+For each symbol in the merged agent output, call `get_dashboard_bundle(symbol)`
+and read `derived.score` (range 0-100) plus `derived.score_breakdown` (per-component
+contributions) and `derived.alignment_detail`. Agent-provided `score=0` values
+are discarded.
 
-# ── B: MACD Crossover (0–15 pts) ─────────────────────────────────
-if macd_label in ("BULLISH_CROSS", "BEARISH_CROSS"):
-    macd_score = 15
-else:
-    macd_score = 0
+Weight distribution (encoded in `modules/scoring.py`, do NOT redo by hand):
+RSI 0-25, MACD 0-15, Prediction 0-20, Foreign Flow 0-15, Volume 0-10, Alignment 0-15 → max 100.
 
-# ── C: Prediction Composite (0–30 pts) ───────────────────────────
-if pred_direction is null or pred_direction == "NEUTRAL" or pred_change_pct is null:
-    pred_score = 0
-else:
-    # C1 — Confidence-weighted magnitude (0–15 pts)
-    capped_move = min(abs(pred_change_pct), 5.0)
-    c1 = capped_move * (pred_confidence / 100) * 3
+Sort all symbols by `derived.score` descending. Errored symbols (where
+`get_dashboard_bundle` returned `validation_status: "errored"` or `error` field set)
+go at the end with `score: null`.
 
-    # C2 — Forecast precision (0–8 pts)
-    if pred_range_low is not null and pred_range_high is not null and close > 0:
-        ci_spread_pct = (pred_range_high - pred_range_low) / close * 100
-        c2 = min(max(0, 8 - ci_spread_pct * 0.8), 8)
-    else:
-        c2 = 0
-
-    # C3 — Confidence floor (0–7 pts)
-    c3 = pred_confidence * 0.07
-
-    pred_score = min(c1 + c2 + c3, 30)
-
-# ── D: Foreign Flow (0–15 pts) ───────────────────────────────────
-if ff_label is null or ff_label == "NEUTRAL":
-    ff_score = 0
-elif ff_label in ("STRONG_INFLOW", "STRONG_OUTFLOW"):
-    ff_score = 15
-elif ff_label in ("INFLOW", "OUTFLOW"):
-    ff_score = 8
-else:
-    ff_score = 0
-
-# ── E: Signal Alignment Bonus (0–15 pts) ─────────────────────────
-alignment_score = 0
-if pred_direction is not null and pred_direction != "NEUTRAL":
-    rsi_agrees = (pred_direction == "BULLISH" and rsi_value < 40) or
-                 (pred_direction == "BEARISH" and rsi_value > 60)
-    macd_agrees = (pred_direction == "BULLISH" and macd_label == "BULLISH_CROSS") or
-                  (pred_direction == "BEARISH" and macd_label == "BEARISH_CROSS")
-    ff_agrees = (pred_direction == "BULLISH" and ff_label in ("INFLOW", "STRONG_INFLOW")) or
-                (pred_direction == "BEARISH" and ff_label in ("OUTFLOW", "STRONG_OUTFLOW"))
-
-    agreements = sum([rsi_agrees, macd_agrees, ff_agrees])
-    if agreements >= 3:
-        alignment_score = 15
-    elif agreements == 2:
-        alignment_score = 10
-    elif agreements == 1:
-        alignment_score = 5
-
-# ── FINAL ─────────────────────────────────────────────────────────
-score = min(rsi_score + macd_score + pred_score + ff_score + alignment_score, 100)
-score = round(score, 2)
-```
-
-**Worked examples:**
-
-- VCB: rsi_value=32.50, macd_label="BULLISH_CROSS", pred_direction="BULLISH", pred_confidence=85.0, pred_change_pct=3.20, pred_range_low=92000, pred_range_high=98000, close=95000, ff_label="STRONG_INFLOW", ff_streak=5
-  -> A: abs(32.50 - 50) * 0.5 = 8.75
-  -> B: macd qualifies -> 15
-  -> C: c1 = min(3.20, 5.0) * (85.0/100) * 3 = 8.16
-        c2 = min(max(0, 8 - 6.32*0.8), 8) = min(max(0, 2.94), 8) = 2.94
-        c3 = 85.0 * 0.07 = 5.95
-        pred_score = min(17.05, 30) = 17.05
-  -> D: ff_label = STRONG_INFLOW -> 15
-  -> E: rsi<40 agrees, macd agrees, ff agrees -> 3 agreements -> 15
-  -> score = min(8.75 + 15 + 17.05 + 15 + 15, 100) = **70.80**
-
-- MWG: rsi_value=52.00, macd_label="NEUTRAL", pred_direction="BULLISH", pred_confidence=60.0, pred_change_pct=0.30, pred_range_low=55000, pred_range_high=62000, close=57000, ff_label="INFLOW", ff_streak=1
-  -> A: abs(52.00 - 50) * 0.5 = 1.00
-  -> B: macd does not qualify -> 0
-  -> C: c1 = min(0.30, 5.0) * (60.0/100) * 3 = 0.54
-        c2 = min(max(0, 8 - 12.28*0.8), 8) = 0 (clamped)
-        c3 = 60.0 * 0.07 = 4.20
-        pred_score = min(4.74, 30) = 4.74
-  -> D: ff_label = INFLOW -> 8
-  -> E: rsi=52.00 not < 40, macd=NEUTRAL no, ff agrees -> 1 agreement -> 5
-  -> score = min(1.00 + 0 + 4.74 + 8 + 5, 100) = **18.74**
-
-- HPG: rsi_value=28.00, macd_label="BULLISH_CROSS", pred_direction=null, ff_label="NEUTRAL"
-  -> A: abs(28.00 - 50) * 0.5 = 11.00
-  -> B: macd qualifies -> 15
-  -> C: pred_direction is null -> 0
-  -> D: ff_label = NEUTRAL -> 0
-  -> E: pred_direction is null -> 0
-  -> score = min(11.00 + 15 + 0 + 0 + 0, 100) = **26.00**
-
-- FPT: rsi_value=48.00, macd_label="NEUTRAL", pred_direction="BULLISH", pred_confidence=90.0, pred_change_pct=4.50, pred_range_low=143000, pred_range_high=149000, close=145000, ff_label="STRONG_OUTFLOW", ff_streak=-4
-  -> A: abs(48.00 - 50) * 0.5 = 1.00
-  -> B: macd does not qualify -> 0
-  -> C: c1 = min(4.50, 5.0) * (90.0/100) * 3 = 12.15
-        c2 = min(max(0, 8 - 4.14*0.8), 8) = min(max(0, 4.69), 8) = 4.69
-        c3 = 90.0 * 0.07 = 6.30
-        pred_score = min(23.14, 30) = 23.14
-  -> D: ff_label = STRONG_OUTFLOW -> 15
-  -> E: rsi not < 40, macd no, ff disagrees (BEARISH flow vs BULLISH pred) -> 0 agreements -> 0
-  -> score = min(1.00 + 0 + 23.14 + 15 + 0, 100) = **39.14**
-
-Sort all symbols by `score` descending. Errored symbols go at the end with `score: null`.
+> If you ever need to re-score a hypothetical input (e.g. for what-if analysis
+> not tied to a real symbol), use `compute_score_only(signal_data)`.
 
 ---
 
@@ -271,62 +178,67 @@ Sort all symbols by `score` descending. Errored symbols go at the end with `scor
 Execute all 5 checks in order. Log every finding. Do not proceed to Section 5 until all checks are resolved.
 
 ### CHECK 1 — COMPLETENESS
-- Collect all symbols from agent outputs.
-- Compare against `MASTER_SYMBOLS[]`.
-- **Missing symbols** (present in master, absent from outputs): re-fetch directly using `predict_symbol(symbol=<symbol>, horizon=5)` then `analyze_symbol(symbol=<symbol>)`. Construct the output object yourself. Do not re-spawn agents.
+- Collect all symbols from agent outputs and dedup. Reference impl:
+  `modules/orchestration.py::merge_agent_outputs(batches, MASTER_SYMBOLS)` returns
+  `(merged, duplicates_removed, missing)`.
+- **Missing symbols** (in master, absent from outputs): re-fetch directly via
+  `predict_symbol(symbol=<symbol>, horizon=5)` then `get_dashboard_bundle(symbol=<symbol>)`
+  (the bundle already runs cleaning + scoring + conflict detection).
+  Construct the output object yourself. Do NOT re-spawn agents.
 - **Duplicate symbols**: keep the first occurrence, discard duplicates.
 - **Pass condition:** exactly `N` symbols in merged output, all matching `MASTER_SYMBOLS[]`.
 
-### CHECK 2 — ARRAY & ENUM INTEGRITY
-For every symbol:
+### CHECK 2 — ARRAY & ENUM INTEGRITY (delegated)
 
-| Field | Rule | Fix |
-|---|---|---|
-| `pred_forecast_5d` | must have exactly 5 elements if not null | **truncate to first 5** if longer; set to null if shorter than 5 |
-| `rsi_label` | must be `OVERSOLD`, `NEUTRAL`, or `OVERBOUGHT` | set to null if invalid |
-| `macd_label` | must be `BULLISH_CROSS`, `BEARISH_CROSS`, or `NEUTRAL` | set to null if invalid |
-| `pred_direction` | must be `BULLISH`, `BEARISH`, or `NEUTRAL` | set to null if invalid |
-| `ff_label` | must be `STRONG_INFLOW`, `INFLOW`, `OUTFLOW`, `STRONG_OUTFLOW`, or `NEUTRAL` | set to null if invalid |
-| `ff_streak` | must be integer | set to null if not integer |
+`get_dashboard_bundle()` runs `modules/cleaning.py::clean_symbol_data` internally,
+which applies all CHECK 2 fixes:
+- nulls invalid enums (`rsi_label`, `macd_label`, `pred_direction`, `ff_label`, `vol_label`)
+- nulls non-integer `ff_streak`/`vol_streak`
+- truncates `pred_forecast_5d` to 5 elements (longer) or nulls (shorter)
+- recomputes `pred_target_5d` + `pred_change_pct` from the cleaned forecast
 
-After truncating `pred_forecast_5d`, **recompute** `pred_target_5d` and `pred_change_pct` from the corrected array.
+The orchestrator just reads `validation_status` ∈ `{clean, fixed, errored}`
+and the per-symbol `validation_log` (with `nulled`, `truncated`, `recomputed` lists).
+Aggregate across all symbols for the verification table.
 
-**Pass condition:** all fields are valid enum values or null (null is acceptable — it prevents propagation of bad data).
+**Pass condition:** every symbol has `validation_status != "errored"`. Bundles
+with `errored` status had a hard failure (e.g. `close <= 0`) — log them but do
+not re-spawn the agent (the value is gone, not just dirty).
 
-### CHECK 3 — NUMERICAL SANITY
-For every symbol, verify all of the following. Fix silently if fixable; mark `error: true` if not.
+### CHECK 3 — NUMERICAL SANITY (delegated)
 
-| Field | Rule | Fix action |
-|---|---|---|
-| `rsi_value` | 0 <= value <= 100 | clamp to [0, 100] |
-| `pred_confidence` | 0 <= value <= 100 (if not null) | clamp to [0, 100] |
-| `close` | > 0 | mark error if <= 0 |
-| `pred_target_5d` | > 0 if not null | mark error if <= 0 |
-| `pred_change_pct` | **recompute yourself**: `round((pred_target_5d - close) / close * 100, 2)` | replace agent value with your computation |
-| `ff_room_pct` | 0 <= value <= 100 (if not null) | clamp to [0, 100] |
-| `ff_foreign_pct` | 0 <= value <= 100 (if not null) | clamp to [0, 100] |
-| `ff_relative_mag` | >= 0 (if not null) | clamp to [0, +inf) |
-| `ff_score` | **recompute yourself** using Section 3 formula component D | replace with your computation |
-| `score` | **recompute yourself** using Section 3 formula | replace agent value with your computation |
+Same bundle call covers CHECK 3 too. Cleaning module applies clamps:
+`rsi_value` [0,100], `pred_confidence` [0,100], `ff_room_pct` [0,100],
+`ff_foreign_pct` [0,100], `ff_relative_mag` [0,+∞), `vol_ratio_20d/10d` [0,50],
+`vol_change_pct` [-50,50]. Marks `errored` for `close <= 0` or `pred_target_5d <= 0`.
+
+The bundle's `derived.score`, `derived.score_breakdown.ff`, and `derived.score_breakdown.vol`
+are recomputed by `modules/scoring.py` from the cleaned inputs — no manual recompute needed.
+
+Aggregate across all bundles for the verification table:
+- count of `validation_status == "fixed"` symbols
+- count of `validation_status == "errored"` symbols
+- list any specific `clamped` / `nulled` / `recomputed` events worth flagging
 
 ### CHECK 4 — DATE CONSISTENCY
-- All non-error symbols must share the same `date` value.
-- Identify the **consensus date** (the value held by the majority of symbols).
-- Flag any symbol with a different date as `date_outlier: true`.
-- Do not modify or discard outlier data — flag only.
+- All non-error symbols must share the same `date` value (from `bundle.raw.date`).
+- Reference impl: `modules/cleaning.py::consensus_date(symbol_list)` returns
+  `(consensus_date, outlier_symbols)` with later-date tie-breaker.
+- Flag outliers — do NOT modify or discard their data.
 
-### CHECK 5 — CONFLICT DETECTION
-For each symbol, check these signal conflicts. Log findings in the verification table. Do **not** modify any data — log only.
+### CHECK 5 — CONFLICT DETECTION (delegated)
 
-| Conflict type | Condition |
-|---|---|
-| RSI/Forecast contradiction | `rsi_label = OVERSOLD` AND `pred_direction = BEARISH` |
-| RSI/Forecast contradiction | `rsi_label = OVERBOUGHT` AND `pred_direction = BULLISH` |
-| FF/Forecast contradiction | `ff_label in (STRONG_INFLOW, INFLOW)` AND `pred_direction = BEARISH` |
-| FF/Forecast contradiction | `ff_label in (STRONG_OUTFLOW, OUTFLOW)` AND `pred_direction = BULLISH` |
-| FF/RSI contradiction | `ff_label = STRONG_INFLOW` AND `rsi_label = OVERBOUGHT` |
-| FF/RSI contradiction | `ff_label = STRONG_OUTFLOW` AND `rsi_label = OVERSOLD` |
-| Cross-agent direction disagreement | Same symbol returned by 2+ agents with different `pred_direction` (should not occur — flag if it does) |
+Per-symbol conflicts (rules 1-13) come for free in `bundle.conflicts` — `modules/conflicts.py`
+runs all 13 boolean rules from the original v3 conflict matrix. Each entry in
+`bundle.conflicts` has `{type, description, severity}`.
+
+Cross-agent disagreement (rule 14) — same symbol returned by 2+ agents with
+different `pred_direction` — comes from `rank_watchlist().cross_agent_conflicts`
+or by calling `modules/orchestration.py::detect_cross_agent_disagreements` on the
+merged set. In a normal run this should be empty (each symbol is in exactly one batch).
+
+Aggregate per-symbol conflicts by type for the verification table. Conflicts
+are non-blocking — log only. Keep them as `bundle.conflicts` (do not modify).
 
 ---
 
@@ -334,48 +246,45 @@ For each symbol, check these signal conflicts. Log findings in the verification 
 
 **Output this table before proceeding. Do not skip it.**
 
+All counts come directly from the bundle outputs and merge helper — no manual
+recomputation needed.
+
 ```
 AIMTS Verification Summary — [DATE]
 ═══════════════════════════════════════════════════════════════
 CHECK 1 — COMPLETENESS
   Symbols expected  : N (dynamic)
   Symbols received  : XX
-  Missing (re-fetched): [list or "none"]
-  Duplicates removed: [list or "none"]
+  Missing (re-fetched): [list or "none"]   ← from merge_agent_outputs.missing
+  Duplicates removed: [list or "none"]     ← from merge_agent_outputs.duplicates
   Status: PASS / FAIL
 
-CHECK 2 — ENUM INTEGRITY
-  Fields nulled     : [symbol.field list or "none"]
-  Arrays truncated  : [symbol list or "none"]
-  Derived fields recomputed after truncation: [list or "none"]
-  ff_label nulled   : [symbol list or "none"]
-  ff_streak nulled  : [symbol list or "none"]
-  Status: PASS / FAIL
-
-CHECK 3 — NUMERICAL SANITY
-  pred_change_pct recomputed : XX symbols
-  ff_score recomputed        : XX symbols
-  score recomputed           : XX symbols
-  ff_room_pct clamped        : [list or "none"]
-  ff_foreign_pct clamped     : [list or "none"]
-  Values clamped             : [list or "none"]
-  Symbols marked error       : [list or "none"]
-  Status: PASS / FAIL
+CHECK 2+3 — DATA HYGIENE (delegated to bundle.validation_*)
+  validation_status == "clean"   : XX symbols
+  validation_status == "fixed"   : XX symbols
+    (clamped/nulled/truncated/recomputed details in per-symbol log)
+  validation_status == "errored" : XX symbols  ← list them
+  Status: PASS  (if errored count fits acceptable threshold) / FAIL
 
 CHECK 4 — DATE CONSISTENCY
-  Consensus date    : YYYY-MM-DD
+  Consensus date    : YYYY-MM-DD     ← from consensus_date()
   Outliers flagged  : [list or "none"]
   Status: PASS / FAIL
 
-CHECK 5 — CONFLICT LOG
+CHECK 5 — CONFLICT LOG (per-symbol from bundle.conflicts; aggregated by type)
   RSI/Forecast contradictions  : [list or "none"]
   FF/Forecast contradictions   : [list or "none"]
   FF/RSI contradictions        : [list or "none"]
-  Cross-agent disagreements    : [list or "none"]
+  Vol/Forecast contradictions  : [list or "none"]
+  Vol/MACD contradictions      : [list or "none"]
+  Vol/FF disagreements         : [list or "none"]
+  Unconfirmed moves (vol=NEU)  : [list or "none"]
+  Cross-agent disagreements    : [list or "none"]   ← from rank_watchlist()
   Status: LOGGED (non-blocking)
 
 OVERALL: PROCEED / HOLD
-  (HOLD only if Check 1 FAIL after re-fetch attempt, or Check 3 has unfixable errors)
+  (HOLD only if Check 1 FAIL after re-fetch attempt, or CHECK 2+3 errored count
+   exceeds threshold)
 ═══════════════════════════════════════════════════════════════
 ```
 
@@ -390,9 +299,15 @@ These correspond to Steps 4–9 from `aimts_dashboard_prompt_v2.md`.
 
 ### 6.1 — Rank and select top symbols
 
-From the verified, scored dataset:
-- Sort by `score` descending.
-- Take the top `min(10, N_non_errored)` symbols — this is the **ranked_list**.
+Call `rank_watchlist(top_k=10)`. The tool internally calls `get_dashboard_bundle()`
+for every watchlist symbol, sorts by `derived.score` descending, and returns
+`{ ranked: [...], errored: [...], cross_agent_conflicts: [...] }`.
+
+Use `ranked` as the **ranked_list**. Errored symbols are already separated.
+
+> **Why call this even after Section 2's per-batch fetch?** It gives a single
+> orchestrator-side view of the scored dataset (with cross-agent conflict
+> detection from rule 14) without re-running the agent batches.
 
 ### 6.2 — Fetch OHLCV for ranked symbols (v2 Step 4)
 
@@ -409,22 +324,23 @@ volumes:       [row["volume"] for row in response["data"]]
 
 Store as `OHLCV_DATA[]` with rank and score fields included.
 
-### 6.3 — Fetch news (v2 Step 5)
+### 6.3 — Fetch news (v2 Step 5 — delegated)
 
-Call `query_db` with:
-```sql
-SELECT id, symbol, title, source_site, url, published_at, summary, category
-FROM news_articles
-ORDER BY published_at DESC NULLS LAST
-LIMIT 60
-```
+Call `select_news_for_dashboard(limit=10)`. The tool runs Pass 1 (recency
+expansion) + Pass 2 (source diversity cap), formats `published_at` as
+`"DD/MM/YYYY HH:MM"`, and attaches `matched_symbol` via the same regex used
+at crawl time.
 
-Apply the 2-pass news selection from v2 Step 5:
-- **Pass 1 — Recency filter:** 48h -> 72h -> 7d expansion
-- **Pass 2 — Importance ranking:** impact level, watchlist relevance, source diversity (max 4 per source)
+Use the returned `articles` array directly. The orchestrator (or downstream
+sentiment classifier) does NOT need to re-rank by recency or source —
+that's already done.
 
-Select top 10 headlines. Format `published_at` as `"DD/MM/YYYY HH:MM"`.
-If `query_db` fails or returns empty, set `NEWS_DATA = []` and skip Steps 6.4 and 6.6.
+Your remaining job: pick the most market-moving headlines from the returned
+pool (impact/relevance judgment — not mechanical). Drop low-impact entries
+if the total exceeds your dashboard quota.
+
+If `articles` is empty (no news in 7d, or query_db failed), set
+`NEWS_DATA = []` and skip Steps 6.4 and 6.6.
 
 ### 6.4 — Analyze sentiment (v2 Step 6)
 
@@ -469,17 +385,32 @@ sl, tp1, tp2, rr, score, position_pct,
 reasoning, invalidation, technicals, prediction, fundamentals
 ```
 
-**Constraints:**
-- LONG: sl < entry, tp1 > entry, tp2 > tp1, R:R >= 1.2
-- SHORT: sl > entry, tp1 < entry, tp2 < tp1, R:R >= 1.2
-- SHORT gate (all three required): RSI > 70 AND MACD = BEARISH_CROSS AND at least one NEGATIVE news
-- Conviction adjustment from AI prediction (see v2 Step 9)
-- **Foreign Flow conviction adjustment:**
-  - If STRONG_INFLOW aligns with LONG direction: +1 to score (max 10)
-  - If STRONG_OUTFLOW aligns with SHORT direction: +1 to score (max 10)
-  - If ff_relative_mag > 2.0: note "phien dot bien khoi ngoai" in reasoning
-- position_pct: score 8-10 -> 5, score 6-7 -> 3, score 5 -> 2
-- `technicals` field must include foreign flow: "..., Khoi ngoai: STRONG_INFLOW (5 ngay, room 33.2%)"
+**Process** (split per v2 Step 9 — judgment phase + validation phase):
+
+1. **Judgment phase** (you): pick `symbol`, `direction`, `entry`, `sl`, `tp1`,
+   `tp2`, and `base_conviction` (1-10) from price action + S/R judgment.
+   Write the narrative fields (`entry_note`, `reasoning`, `invalidation`,
+   `technicals`, `prediction`, `fundamentals`).
+
+2. **Validation phase** (tool): for each candidate, call
+   `compute_trade_setup_metrics(symbol, direction, entry, sl, tp1, tp2,
+   base_conviction, pred_direction=..., pred_confidence=..., ff_label=...,
+   ff_relative_mag=..., vol_label=..., vol_ratio_20d=..., rsi_value=...,
+   rsi_label=..., macd_label=..., news_negative_count=...)`.
+   Inputs after `base_conviction` come from `bundle.raw`; `news_negative_count`
+   is the count of NEGATIVE-sentiment matched news (you classified in 6.4).
+
+3. If `valid=false` → discard. If `valid=true` → use returned `rr`,
+   `adjusted_score` (becomes `score`), `position_pct`, `conviction_notes`
+   (weave Vietnamese tags into `reasoning`).
+
+The tool encodes: R:R formula, level sign checks (LONG sl<entry<tp1, SHORT
+tp1<entry<sl), R:R minimum 1.2, SHORT gate (RSI>70 + BEARISH_CROSS + NEGATIVE
+news), Pred/FF/Vol conviction deltas, position bracket (8-10→5, 6-7→3, 5→2).
+
+`technicals` field still composed by you: `"RSI: X.XX (label), MACD: label,
+TimesFM: DIRECTION (XX.X%), Khoi ngoai: LABEL (Xd, room XX.X%), Vol: LABEL (X.XXx)"`
+(omit absent components).
 
 Sort by score descending. Store as `TRADE_SETUPS[]`.
 
@@ -537,9 +468,14 @@ These are the actual MCP tool names from `server.py`. Use these exact names.
 |------|---------|---------|
 | `get_scheduler_status` | Load watchlist + scheduler info | Section 1.2 |
 | `predict_symbol(symbol, horizon)` | Generate TimesFM forecast | Section 2 (Phase 1), Section 4 CHECK 1 |
-| `analyze_symbol(symbol)` | Full analysis: OHLCV + RSI/MACD + predictions from DB | Section 2 (Phase 2), Section 4 CHECK 1 |
+| `analyze_symbol(symbol)` | Full per-symbol snapshot (RSI/MACD/Pred/FF/Vol) — NOT scored | Section 2 (Phase 2), Section 4 CHECK 1 |
 | `get_ohlcv(symbol, days)` | OHLCV price history with cache | Section 6.2 |
-| `query_db(query)` | Read-only SQL query | Section 6.3 |
+| `get_dashboard_bundle(symbol)` | Per-symbol bundle with cleaned data + score 0-100 + conflicts | Section 4 (CHECK 2/3/5), Section 6.1 (called via `rank_watchlist`) |
+| `rank_watchlist(top_k)` | Score + sort full watchlist; returns top K + cross-agent conflicts | Section 6.1 |
+| `select_news_for_dashboard(limit)` | Apply recency + source diversity filters; format DD/MM/YYYY | Section 6.3 |
+| `compute_trade_setup_metrics(...)` | Validate trade setup + R:R + conviction adjustments + position bracket | Section 6.7 (Trade Setups) |
+| `compute_score_only(signal_data)` | Score a hypothetical signal dict (no DB lookup) | What-if analysis only |
+| `query_db(query)` | Read-only SQL query (rare; prefer typed tools above) | — |
 | `send_telegram(message)` | Send to Telegram (user-triggered only) | NOT auto-called |
 
 > **Do NOT use:** `get_stock_data`, `get_timesfm_prediction`, or any other invented tool names. If in doubt, check `server.py` or `CLAUDE.md` Section 5.
@@ -561,3 +497,17 @@ These are the actual MCP tool names from `server.py`. Use these exact names.
 | Model choice | Hardcoded "Sonnet" | Inherits from user/orchestrator |
 | TimesFM early-exit | Not mentioned | First-failure skip rule in agent contract |
 | Telegram auto-send | Not mentioned | Explicitly prohibited |
+
+## APPENDIX C — CHANGELOG FOR SPRINT 7 (CALCULATION OFFLOAD)
+
+| Change | Pre-Sprint 7 | Sprint 7 |
+|--------|--------------|----------|
+| Composite scoring | Inline formula in Section 3 (~130 lines + 4 worked examples) | Delegated to `get_dashboard_bundle().derived.score`. Single source of truth in `modules/scoring.py`. |
+| CHECK 2 enum/array fix | Manual table + per-symbol fix logic | Auto via `clean_symbol_data()` inside bundle. Read `validation_status`. |
+| CHECK 3 numeric clamp + recompute | Manual table + recompute by hand | Auto via `clean_symbol_data()`. No manual clamping. |
+| CHECK 5 conflict matrix (14 rules) | Manual table check per symbol | Auto via `bundle.conflicts` + `rank_watchlist().cross_agent_conflicts`. |
+| News selection (v2 Step 5) | Manual 2-pass with recency + diversity | Delegated to `select_news_for_dashboard(limit=10)`. |
+| Trade Setup R:R + conviction (v2 Step 9) | Manual formulas + ±1 adjustments | Delegated to `compute_trade_setup_metrics(...)` after Claude picks levels. |
+| Worked examples in Section 3 | VCB=75.28, MWG=25.36, HPG=26.00, FPT=36.53 | Same numbers, but pinned in `tests/test_scoring.py` (not in prompt body). |
+| Conflict rule count | Documented as "14" but only 13 verifiable per-symbol | 13 in `modules/conflicts.py::PER_SYMBOL_RULES` + 1 in `detect_cross_agent_disagreements`. |
+| Prompt size | ~615 lines | Stripped formulas + worked examples; trims ~150 lines from active prompt. |
