@@ -20,6 +20,10 @@ from modules.foreign_flow import (
     fetch_and_store as _ff_fetch_and_store,
     compute_flow_signals as _ff_compute_signals,
 )
+from modules.volume_confirm import (
+    get_latest_volume,
+    compute_volume_signals as _vol_compute_signals,
+)
 
 # Fix Windows encoding FIRST before anything else
 os.environ["PYTHONIOENCODING"] = "utf-8"
@@ -344,6 +348,27 @@ def _onboard_symbol(symbol: str, source: str = "VCI") -> dict:
     except Exception as exc:
         logger.warning("Onboard signals failed for %s: %s", symbol, exc)
 
+    # 4. Initial 100d volume signals
+    try:
+        from config import get_settings as _ob_settings_v
+        if _ob_settings_v().volume_confirm_enabled:
+            from modules.volume_confirm import compute_volume_signals as _ob_vol
+            from modules.holiday import get_trading_days as _ob_trading_days
+            vol_start = today - timedelta(days=140)
+            tdays = _ob_trading_days(vol_start, today)
+            target_days = tdays[-100:] if len(tdays) > 100 else tdays
+            vol_count = 0
+            for d in target_days:
+                try:
+                    _ob_vol(symbol, target_date=d, force=True)
+                    vol_count += 1
+                except Exception:
+                    continue  # already logged inside compute
+            result["vol_rows"] = vol_count
+            logger.info("Onboard: %s — %d volume signals computed", symbol, vol_count)
+    except Exception as exc:
+        logger.warning("Onboard volume signals failed for %s: %s", symbol, exc)
+
     return result
 
 
@@ -583,6 +608,33 @@ def analyze_symbol(symbol: str) -> str:
             f"({foreign_flow_block.get('streak_days', 0)}d)"
         )
 
+    # Volume confirmation data (from DB -- no recompute)
+    volume_block = None
+    try:
+        vol_rows = get_latest_volume(symbol, days=7)
+        if vol_rows:
+            latest_vol = vol_rows[0]
+            volume_block = {
+                "signal_label":     latest_vol.get("signal_label", "N/A"),
+                "streak_days":      latest_vol.get("streak_days", 0),
+                "volume_ratio_20d": float(latest_vol["volume_ratio_20d"]) if latest_vol.get("volume_ratio_20d") is not None else None,
+                "volume_ratio_10d": float(latest_vol["volume_ratio_10d"]) if latest_vol.get("volume_ratio_10d") is not None else None,
+                "avg_volume_20d":   float(latest_vol["avg_volume_20d"]) if latest_vol.get("avg_volume_20d") is not None else None,
+                "price_change_pct": float(latest_vol["price_change_pct"]) if latest_vol.get("price_change_pct") is not None else None,
+                "signal_date":      str(latest_vol.get("signal_date", "N/A")),
+            }
+    except Exception as vol_exc:
+        logger.debug("No volume signal data for %s: %s", symbol, vol_exc)
+
+    vol_summary = ""
+    if volume_block and volume_block.get("signal_label") != "N/A":
+        ratio = volume_block.get("volume_ratio_20d")
+        ratio_str = f"{ratio:.2f}x" if ratio is not None else "?"
+        vol_summary = (
+            f" | Vol={volume_block['signal_label']}"
+            f"({ratio_str})"
+        )
+
     result = {
         "symbol": symbol.upper(),
         "price": {
@@ -605,12 +657,14 @@ def analyze_symbol(symbol: str) -> str:
         },
         "prediction": prediction_block,
         "foreign_flow": foreign_flow_block,
+        "volume": volume_block,
         "summary": (
             f"{symbol.upper()} close={price.get('close', '?')} | "
             f"RSI={rsi.get('value', '?')}({rsi.get('signal_label', '?')}) | "
             f"MACD={macd.get('signal_label', '?')}"
             f"{pred_summary}"
             f"{ff_summary}"
+            f"{vol_summary}"
         ),
     }
 
@@ -809,6 +863,86 @@ def fetch_foreign_flow_history(
         sig = _ff_compute_signals(symbol, force=True)
         result["signal"] = sig
     return json.dumps(result, ensure_ascii=False, default=str)
+
+
+@mcp.tool()
+def get_volume_signals(symbol: str, days: int = 30) -> str:
+    """
+    Return volume confirmation signals for a symbol from the last N days.
+
+    Each row shows daily volume vs 20-day average (volume_ratio_20d) and
+    10-day average (volume_ratio_10d), price change %, signal label
+    (STRONG_BULLISH/BULLISH/NEUTRAL/BEARISH/STRONG_BEARISH), and the
+    consecutive same-direction streak.
+
+    A "BULLISH" label means price moved up >= 0.1% with at least 1.5x
+    average volume -- the move is confirmed by participation.
+
+    Args:
+        symbol: Stock ticker e.g. 'VCB', 'FPT'
+        days:   Number of days to look back (default 30)
+    """
+    rows = get_latest_volume(symbol, days=days)
+    return json.dumps(
+        {
+            "symbol": symbol.upper(),
+            "days": days,
+            "count": len(rows),
+            "signals": rows,
+        },
+        ensure_ascii=False,
+        default=str,
+    )
+
+
+@mcp.tool()
+def compute_volume_history(symbol: str, days: int = 100) -> str:
+    """
+    Backfill volume signals for the last N trading days.
+
+    Iterates over trading days (skipping weekends/holidays) and computes
+    a fresh volume signal for each, persisting to volume_signals table.
+    Use this for new symbols or after a long data gap.
+
+    Reads OHLCV from price_history -- no API fetch needed. Make sure
+    price history is already populated for the requested range.
+
+    Args:
+        symbol: Stock ticker e.g. 'VCB'
+        days:   Calendar days to look back (default 100, max 365)
+    """
+    from datetime import date as _date, timedelta as _td
+    from modules.holiday import get_trading_days as _trading_days
+
+    days = min(max(1, days), 365)
+    today = _date.today()
+    start = today - _td(days=days)
+    target_days = _trading_days(start, today)
+
+    rows_computed = 0
+    rows_failed = 0
+    latest_signal = None
+    for d in target_days:
+        try:
+            sig = _vol_compute_signals(symbol, target_date=d, force=True)
+            rows_computed += 1
+            latest_signal = sig
+        except Exception as exc:
+            logger.warning("compute_volume_history(%s, %s) failed: %s", symbol, d, exc)
+            rows_failed += 1
+
+    return json.dumps(
+        {
+            "symbol": symbol.upper(),
+            "days_requested": days,
+            "trading_days_in_range": len(target_days),
+            "rows_computed": rows_computed,
+            "rows_failed": rows_failed,
+            "latest_signal": latest_signal,
+        },
+        ensure_ascii=False,
+        default=str,
+    )
 
 
 @mcp.tool()

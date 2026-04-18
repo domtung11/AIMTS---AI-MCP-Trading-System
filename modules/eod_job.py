@@ -187,6 +187,24 @@ def run_eod_job(triggered_by: str = "scheduler", force: bool = False) -> dict:
         except Exception as ff_exc:
             logger.warning("Foreign flow skipped: %s", ff_exc)
 
+    # ── Volume confirmation ─────────────────────────────────────────────────
+    volume_results: dict = {}
+    if success_list:
+        try:
+            from config import get_settings as _get_settings
+            _cfg = _get_settings()
+            if _cfg.volume_confirm_enabled:
+                from modules.volume_confirm import compute_volume_batch
+                logger.info("Computing volume signals for %d symbols", len(success_list))
+                volume_results = compute_volume_batch(success_list, today_str)
+                logger.info(
+                    "Volume signals done -- success=%s, failed=%s",
+                    volume_results.get("success_count", 0),
+                    volume_results.get("failed_count", 0),
+                )
+        except Exception as vol_exc:
+            logger.warning("Volume signals skipped: %s", vol_exc)
+
     # ── Predictions (TimesFM service) ─────────────────────────────────────
     prediction_results: dict = {}
     if success_list:
@@ -228,6 +246,8 @@ def run_eod_job(triggered_by: str = "scheduler", force: bool = False) -> dict:
         "failed": failed_list,
         "duration_ms": duration_ms,
         "signals": signal_results,
+        "foreign_flow": foreign_flow_results,
+        "volume": volume_results,
         "predictions": prediction_results,
         "gap_fill": gap_result,
     }

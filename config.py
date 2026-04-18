@@ -60,6 +60,11 @@ class Settings(BaseSettings):
     # Foreign Flow (Sprint 6a)
     foreign_flow_enabled: bool = True
 
+    # Volume Confirmation (Sprint 6b)
+    volume_confirm_enabled: bool = True
+    volume_high_ratio: float = 1.5      # ratio >= 1.5x avg => BULLISH/BEARISH
+    volume_strong_ratio: float = 2.0    # ratio >= 2.0x avg => STRONG_BULLISH/STRONG_BEARISH
+
     # -- Convenience properties -----------------------------------------------
 
     @property
