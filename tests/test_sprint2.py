@@ -117,7 +117,7 @@ class TestEodJob:
         monkeypatch.setattr(job_mod, "upsert_price_history", lambda *a, **kw: 1)
         monkeypatch.setattr(job_mod, "_log_fetch", MagicMock())
 
-        result = job_mod.run_eod_job(triggered_by="manual")
+        result = job_mod.run_eod_job(triggered_by="manual", force=True)
         assert result["status"] == "success"
         assert result["symbols_success"] == 2
         assert result["symbols_failed"] == 0
@@ -135,7 +135,7 @@ class TestEodJob:
         monkeypatch.setattr(job_mod, "upsert_price_history", lambda *a, **kw: 1)
         monkeypatch.setattr(job_mod, "_log_fetch", MagicMock())
 
-        result = job_mod.run_eod_job()
+        result = job_mod.run_eod_job(force=True)
         assert result["status"] == "partial"
         assert result["symbols_success"] == 1
         assert result["symbols_failed"] == 1
@@ -151,7 +151,7 @@ class TestEodJob:
         )
         monkeypatch.setattr(job_mod, "_log_fetch", MagicMock())
 
-        result = job_mod.run_eod_job()
+        result = job_mod.run_eod_job(force=True)
         assert result["status"] == "failed"
         assert result["symbols_success"] == 0
 
@@ -161,7 +161,7 @@ class TestEodJob:
         monkeypatch.setattr(job_mod, "upsert_price_history", lambda *a, **kw: 1)
         monkeypatch.setattr(job_mod, "_log_fetch", MagicMock())
 
-        result = job_mod.run_eod_job()
+        result = job_mod.run_eod_job(force=True)
         required_keys = {
             "status", "date", "triggered_by",
             "symbols_total", "symbols_success", "symbols_failed",

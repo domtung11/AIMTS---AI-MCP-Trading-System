@@ -25,9 +25,14 @@ from pathlib import Path
 from logging.handlers import RotatingFileHandler
 
 # -- Encoding fix (Windows CP1252 -> UTF-8) ------------------------------------
+# `write_through=True` is load-bearing: without it, reconfigure() switches
+# stderr to a buffered TextIOWrapper that pile up small writes in an 8KB
+# buffer. Symmetry with server.py — even though scheduler.py has its own
+# RotatingFileHandler (so file logs work either way), the stderr handler
+# would otherwise be stuck in buffered mode.
 os.environ["PYTHONIOENCODING"] = "utf-8"
-sys.stdout.reconfigure(encoding="utf-8")
-sys.stderr.reconfigure(encoding="utf-8")
+sys.stdout.reconfigure(encoding="utf-8", line_buffering=True, write_through=True)
+sys.stderr.reconfigure(encoding="utf-8", line_buffering=True, write_through=True)
 
 # -- Add project root so `modules.*` imports work ------------------------------
 sys.path.insert(0, str(Path(__file__).parent))

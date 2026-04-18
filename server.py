@@ -3,6 +3,8 @@ import os
 import logging
 import json
 from datetime import datetime, timezone, timedelta
+from pathlib import Path
+from logging.handlers import RotatingFileHandler
 from modules.watchlist import add_symbol, remove_symbol, load_watchlist, get_symbols
 from modules.eod_job import run_eod_job
 from modules.holiday import get_upcoming_holidays
@@ -47,12 +49,18 @@ from modules.news_filter import (
     attach_matched_symbol as _attach_matched_symbol,
 )
 
-# Fix Windows encoding FIRST before anything else
+# Fix Windows encoding FIRST before anything else.
+# `write_through=True` is load-bearing: without it, reconfigure() switches
+# stderr to a buffered TextIOWrapper, and logger entries pile up in an 8KB
+# buffer that never flushes during normal MCP tool calls (each emit is too
+# small to refill the buffer). Result: only startup entries reach Claude
+# Desktop's log file, all subsequent tool-call logs disappear into the void
+# until process shutdown. Combined with line_buffering=True for print() calls.
 os.environ["PYTHONIOENCODING"] = "utf-8"
 if hasattr(sys.stdout, 'reconfigure'):
-    sys.stdout.reconfigure(encoding='utf-8')
+    sys.stdout.reconfigure(encoding='utf-8', line_buffering=True, write_through=True)
 if hasattr(sys.stderr, 'reconfigure'):
-    sys.stderr.reconfigure(encoding='utf-8')
+    sys.stderr.reconfigure(encoding='utf-8', line_buffering=True, write_through=True)
 
 from config import get_settings
 from modules.auth import startup
@@ -69,11 +77,36 @@ from modules.storage import (
     query_db as _query_db,
 )
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    stream=sys.stderr,
-)
+# ── Logging setup ─────────────────────────────────────────────────────────────
+# Two handlers (defense in depth):
+#   1. stderr  -> captured by Claude Desktop into mcp-server-vnstock.log
+#   2. project-side RotatingFileHandler -> logs/mcp-server.log
+# The file handler ensures we always have logs even if Claude Desktop's
+# stderr pipe reader stalls or its log capture changes between releases.
+# Mirrors the proven pattern in scheduler.py.
+LOG_DIR = Path(__file__).parent / "logs"
+LOG_DIR.mkdir(exist_ok=True)
+LOG_FILE = LOG_DIR / "mcp-server.log"
+
+LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+_root_logger = logging.getLogger()
+_root_logger.setLevel(logging.INFO)
+
+# Avoid duplicate handlers if module is re-imported (e.g. via start_with_timesfm.py)
+if not any(isinstance(h, RotatingFileHandler) for h in _root_logger.handlers):
+    _stderr_handler = logging.StreamHandler(sys.stderr)
+    _stderr_handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    _root_logger.addHandler(_stderr_handler)
+
+    _file_handler = RotatingFileHandler(
+        LOG_FILE,
+        maxBytes=5 * 1024 * 1024,
+        backupCount=3,
+        encoding="utf-8",
+    )
+    _file_handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    _root_logger.addHandler(_file_handler)
+
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
