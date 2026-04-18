@@ -3,7 +3,7 @@ import os
 import logging
 import json
 from datetime import datetime, timezone, timedelta
-from modules.watchlist import add_symbol, remove_symbol, load_watchlist
+from modules.watchlist import add_symbol, remove_symbol, load_watchlist, get_symbols
 from modules.eod_job import run_eod_job
 from modules.holiday import get_upcoming_holidays
 from modules.analyst import get_latest_signals, get_latest_price, compute_signals, _price_cache
@@ -23,6 +23,28 @@ from modules.foreign_flow import (
 from modules.volume_confirm import (
     get_latest_volume,
     compute_volume_signals as _vol_compute_signals,
+)
+from modules.scoring import (
+    compute_score as _compute_score,
+    compute_rr as _compute_rr,
+    position_pct_for as _position_pct_for,
+    apply_conviction_adjustments as _apply_conviction_adjustments,
+    passes_short_gate as _passes_short_gate,
+    MIN_ACCEPTABLE_RR as _MIN_ACCEPTABLE_RR,
+)
+from modules.conflicts import (
+    detect_conflicts as _detect_conflicts,
+    detect_cross_agent_disagreements as _detect_cross_agent_disagreements,
+)
+from modules.cleaning import (
+    clean_symbol_data as _clean_symbol_data,
+    summarize_status as _summarize_status,
+)
+from modules.news_filter import (
+    filter_by_recency as _filter_news_by_recency,
+    enforce_source_diversity as _enforce_news_source_diversity,
+    format_published_at as _format_published_at,
+    attach_matched_symbol as _attach_matched_symbol,
 )
 
 # Fix Windows encoding FIRST before anything else
@@ -959,6 +981,572 @@ def send_telegram(message: str) -> str:
     """
     result = send_telegram_alert(message=message)
     return json.dumps(result, ensure_ascii=False, default=str)
+
+
+# ── Sprint 7 — Calculation Offload tools ──────────────────────────────────────
+# Move dashboard math out of Claude prompts into local Python (modules/scoring,
+# conflicts, cleaning, news_filter). Saves tokens; keeps Claude focused on
+# narrative + judgment.
+
+def _to_float(v):
+    """Coerce DB Decimal/int/None to float (or pass through None).
+
+    psycopg returns decimal.Decimal for NUMERIC columns. Scoring/cleaning
+    expect plain floats. Coerce at the ingestion boundary.
+    """
+    if v is None:
+        return None
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _build_signal_data(symbol: str) -> dict:
+    """Internal helper: gather raw signal data for one symbol (no JSON wrap).
+
+    Calls module-level helpers directly (NOT analyze_symbol) to skip the
+    json.dumps round-trip per Plan-agent F2. Same data, half the cost.
+    """
+    symbol = symbol.upper()
+
+    price = get_latest_price(symbol) or {}
+    signals_rows = get_latest_signals(symbol, days=7)
+
+    signal_map: dict = {}
+    for row in signals_rows:
+        ind = row.get("indicator", "")
+        if ind not in signal_map:
+            signal_map[ind] = row
+
+    # On-the-fly compute if DB has no signal row (matches analyze_symbol behavior)
+    if not signal_map:
+        try:
+            fresh = compute_signals(symbol, persist=False)
+            signal_map["RSI"] = {
+                "indicator": "RSI",
+                "value": fresh.get("rsi_value"),
+                "signal_label": fresh.get("rsi_label"),
+            }
+            signal_map["MACD"] = {
+                "indicator": "MACD",
+                "value": fresh.get("macd_value"),
+                "signal_label": fresh.get("macd_label"),
+            }
+        except Exception as exc:
+            logger.warning("on-the-fly compute_signals(%s) failed: %s", symbol, exc)
+
+    rsi = signal_map.get("RSI", {})
+    macd = signal_map.get("MACD", {})
+
+    # Prediction
+    pred_dir = None
+    pred_conf = None
+    pred_forecast = None
+    pred_low = None
+    pred_high = None
+    pred_model = None
+    try:
+        pred_rows = get_latest_predictions(symbol, days=1)
+        if pred_rows:
+            closes = [
+                float(r["predicted_close"]) for r in pred_rows
+                if r.get("predicted_close") is not None
+            ]
+            q10s = [
+                float(r["quantile_10"]) for r in pred_rows
+                if r.get("quantile_10") is not None
+            ]
+            q90s = [
+                float(r["quantile_90"]) for r in pred_rows
+                if r.get("quantile_90") is not None
+            ]
+            pred_dir = pred_rows[0].get("direction", "N/A")
+            pred_conf = (
+                float(pred_rows[0]["confidence"])
+                if pred_rows[0].get("confidence") is not None else None
+            )
+            pred_forecast = closes if closes else None
+            pred_low = min(q10s) if q10s else None
+            pred_high = max(q90s) if q90s else None
+            pred_model = pred_rows[0].get("model_version", "N/A")
+    except Exception as exc:
+        logger.debug("No prediction data for %s: %s", symbol, exc)
+
+    # Foreign flow
+    ff_label = None
+    ff_streak = None
+    ff_net_volume = None
+    ff_room_pct = None
+    ff_foreign_pct = None
+    ff_relative_mag = None
+    try:
+        ff_rows = get_latest_flow(symbol, days=7)
+        if ff_rows:
+            latest_ff = ff_rows[0]
+            ff_label = latest_ff.get("signal_label")
+            ff_streak = latest_ff.get("streak_days")
+            ff_net_volume = latest_ff.get("net_volume")
+            ff_room_pct = (
+                float(latest_ff["room_pct"])
+                if latest_ff.get("room_pct") is not None else None
+            )
+            ff_foreign_pct = (
+                float(latest_ff["foreign_pct"])
+                if latest_ff.get("foreign_pct") is not None else None
+            )
+            ff_relative_mag = (
+                float(latest_ff["relative_mag"])
+                if latest_ff.get("relative_mag") is not None else None
+            )
+    except Exception as exc:
+        logger.debug("No foreign flow data for %s: %s", symbol, exc)
+
+    # Volume
+    vol_label = None
+    vol_streak = None
+    vol_ratio_20d = None
+    vol_ratio_10d = None
+    vol_change_pct = None
+    avg_volume_20d = None
+    try:
+        vol_rows = get_latest_volume(symbol, days=7)
+        if vol_rows:
+            latest_vol = vol_rows[0]
+            vol_label = latest_vol.get("signal_label")
+            vol_streak = latest_vol.get("streak_days")
+            vol_ratio_20d = (
+                float(latest_vol["volume_ratio_20d"])
+                if latest_vol.get("volume_ratio_20d") is not None else None
+            )
+            vol_ratio_10d = (
+                float(latest_vol["volume_ratio_10d"])
+                if latest_vol.get("volume_ratio_10d") is not None else None
+            )
+            vol_change_pct = (
+                float(latest_vol["price_change_pct"])
+                if latest_vol.get("price_change_pct") is not None else None
+            )
+            avg_volume_20d = (
+                float(latest_vol["avg_volume_20d"])
+                if latest_vol.get("avg_volume_20d") is not None else None
+            )
+    except Exception as exc:
+        logger.debug("No volume signal data for %s: %s", symbol, exc)
+
+    # All numeric fields coerced to float (psycopg returns Decimal for NUMERIC)
+    return {
+        "symbol":           symbol,
+        "date":             str(price.get("date", "N/A")),
+        "close":            _to_float(price.get("close")),
+        "rsi_value":        _to_float(rsi.get("value")),
+        "rsi_label":        rsi.get("signal_label"),
+        "macd_value":       _to_float(macd.get("value")),
+        "macd_label":       macd.get("signal_label"),
+        "pred_direction":   pred_dir,
+        "pred_confidence":  _to_float(pred_conf),
+        "pred_forecast_5d": pred_forecast,
+        "pred_range_low":   _to_float(pred_low),
+        "pred_range_high":  _to_float(pred_high),
+        "pred_model":       pred_model,
+        "ff_label":         ff_label,
+        "ff_streak":        int(ff_streak) if isinstance(ff_streak, (int, float)) else ff_streak,
+        "ff_net_volume":    ff_net_volume,
+        "ff_room_pct":      _to_float(ff_room_pct),
+        "ff_foreign_pct":   _to_float(ff_foreign_pct),
+        "ff_relative_mag":  _to_float(ff_relative_mag),
+        "vol_label":        vol_label,
+        "vol_streak":       int(vol_streak) if isinstance(vol_streak, (int, float)) else vol_streak,
+        "vol_ratio_20d":    _to_float(vol_ratio_20d),
+        "vol_ratio_10d":    _to_float(vol_ratio_10d),
+        "vol_change_pct":   _to_float(vol_change_pct),
+        "avg_volume_20d":   _to_float(avg_volume_20d),
+    }
+
+
+def _bundle_for_symbol(symbol: str) -> dict:
+    """Build the full dashboard bundle for one symbol (returns dict, not JSON)."""
+    try:
+        signal_data = _build_signal_data(symbol)
+    except Exception as exc:
+        logger.error("get_dashboard_bundle(%s) data fetch failed: %s", symbol, exc)
+        return {
+            "symbol": symbol.upper(),
+            "raw": None,
+            "derived": None,
+            "conflicts": [],
+            "validation_status": "errored",
+            "error": str(exc),
+        }
+
+    # Clean (CHECK 2 + 3)
+    cleaned, log = _clean_symbol_data(signal_data)
+    status = _summarize_status(log)
+
+    # Score
+    score_result = _compute_score(cleaned)
+
+    # Conflicts (CHECK 5 rules 1-13; rule 14 is multi-symbol)
+    conflict_list = _detect_conflicts(cleaned)
+
+    # Technical pre-check for SHORT gate (news_negative_count is supplied
+    # later by orchestrator). Plan-agent F6.
+    rsi_val = cleaned.get("rsi_value")
+    short_gate_tech = (
+        rsi_val is not None
+        and rsi_val > 70
+        and cleaned.get("macd_label") == "BEARISH_CROSS"
+    )
+
+    return {
+        "symbol": cleaned.get("symbol", symbol.upper()),
+        "raw": {
+            "date":             cleaned.get("date"),
+            "close":            cleaned.get("close"),
+            "rsi_value":        cleaned.get("rsi_value"),
+            "rsi_label":        cleaned.get("rsi_label"),
+            "macd_value":       cleaned.get("macd_value"),
+            "macd_label":       cleaned.get("macd_label"),
+            "pred_direction":   cleaned.get("pred_direction"),
+            "pred_confidence":  cleaned.get("pred_confidence"),
+            "pred_forecast_5d": cleaned.get("pred_forecast_5d"),
+            "pred_range_low":   cleaned.get("pred_range_low"),
+            "pred_range_high":  cleaned.get("pred_range_high"),
+            "pred_model":       cleaned.get("pred_model"),
+            "ff_label":         cleaned.get("ff_label"),
+            "ff_streak":        cleaned.get("ff_streak"),
+            "ff_net_volume":    cleaned.get("ff_net_volume"),
+            "ff_room_pct":      cleaned.get("ff_room_pct"),
+            "ff_foreign_pct":   cleaned.get("ff_foreign_pct"),
+            "ff_relative_mag":  cleaned.get("ff_relative_mag"),
+            "vol_label":        cleaned.get("vol_label"),
+            "vol_streak":       cleaned.get("vol_streak"),
+            "vol_ratio_20d":    cleaned.get("vol_ratio_20d"),
+            "vol_ratio_10d":    cleaned.get("vol_ratio_10d"),
+            "vol_change_pct":   cleaned.get("vol_change_pct"),
+            "avg_volume_20d":   cleaned.get("avg_volume_20d"),
+        },
+        "derived": {
+            "pred_target_5d":  cleaned.get("pred_target_5d"),
+            "pred_change_pct": cleaned.get("pred_change_pct"),
+            "score":           score_result["total"],
+            "score_breakdown": {
+                "rsi":       score_result["rsi_score"],
+                "macd":      score_result["macd_score"],
+                "pred":      score_result["pred_score"],
+                "ff":        score_result["ff_score"],
+                "vol":       score_result["vol_score"],
+                "alignment": score_result["alignment_score"],
+            },
+            "alignment_detail": score_result["alignment_detail"],
+        },
+        "conflicts":              conflict_list,
+        "validation_status":      status,
+        "validation_log":         log,
+        "short_gate_tech_pass":   short_gate_tech,
+    }
+
+
+@mcp.tool()
+def get_dashboard_bundle(symbol: str) -> str:
+    """
+    Return the full per-symbol dashboard bundle in a single call.
+
+    Bundles raw signal data + derived score (0-100) + conflict detection +
+    validation status. Replaces the manual scoring + CHECK 2/3/5 work that
+    the dashboard prompts used to ask Claude to do.
+
+    Score components: RSI 0-25 + MACD 0-15 + Pred 0-20 + FF 0-15 + Vol 0-10
+    + Alignment 0-15 = max 100. See modules/scoring.py for formula.
+
+    Conflicts: 13 per-symbol rules from v4 CHECK 5. Logged only, non-blocking.
+
+    Args:
+        symbol: Stock ticker e.g. 'VCB', 'FPT'
+    """
+    bundle = _bundle_for_symbol(symbol)
+    return json.dumps(bundle, ensure_ascii=False, default=str)
+
+
+@mcp.tool()
+def rank_watchlist(top_k: int = 10) -> str:
+    """
+    Rank the full watchlist by composite dashboard score and return top K.
+
+    Internally calls get_dashboard_bundle() for every watchlist symbol,
+    sorts by derived.score descending, and returns the top K. Also surfaces
+    cross-agent direction disagreements (CHECK 5 rule 14) — though for this
+    single-process tool, the field will always be empty.
+
+    Args:
+        top_k: Number of top-ranked symbols to return (default 10).
+    """
+    symbols = get_symbols()
+    if not symbols:
+        return json.dumps(
+            {"top_k": top_k, "count": 0, "ranked": [], "errored": [], "cross_agent_conflicts": []},
+            ensure_ascii=False,
+        )
+
+    bundles: list = []
+    errored: list = []
+    for sym in symbols:
+        b = _bundle_for_symbol(sym)
+        if b.get("validation_status") == "errored" or b.get("derived") is None:
+            errored.append(b)
+        else:
+            bundles.append(b)
+
+    bundles.sort(key=lambda b: b["derived"]["score"], reverse=True)
+    ranked = bundles[: max(0, int(top_k))]
+
+    # Cross-agent conflicts: build from the merged set; for single-process
+    # this is always empty unless a future caller passes pre-merged batches.
+    flat = [{"symbol": b["symbol"], "pred_direction": b["raw"]["pred_direction"]} for b in bundles]
+    cross_agent = _detect_cross_agent_disagreements(flat)
+
+    return json.dumps(
+        {
+            "top_k":                 top_k,
+            "count":                 len(ranked),
+            "total_scored":          len(bundles),
+            "ranked":                ranked,
+            "errored":               errored,
+            "cross_agent_conflicts": cross_agent,
+        },
+        ensure_ascii=False,
+        default=str,
+    )
+
+
+@mcp.tool()
+def select_news_for_dashboard(limit: int = 10) -> str:
+    """
+    Apply the v2 Step 5 mechanical filters to the latest news articles.
+
+    Pass 1 (recency): expand 48h -> 72h -> 7d window until enough articles.
+    Pass 2 (source diversity): cap at max 4 articles per source_site.
+    Also: format published_at as 'DD/MM/YYYY HH:MM' and attach matched_symbol.
+
+    Claude still does the final 'impact level' / 'watchlist relevance'
+    judgment on the returned pool — this tool only handles the deterministic
+    filters per user decision #3.
+
+    Args:
+        limit: Target article count for recency expansion (default 10).
+    """
+    sql = (
+        "SELECT id, symbol, title, source_site, url, published_at, summary, category "
+        "FROM news_articles "
+        "ORDER BY published_at DESC NULLS LAST "
+        "LIMIT 60"
+    )
+    try:
+        rows = _query_db(sql)
+    except Exception as exc:
+        logger.error("select_news_for_dashboard query_db failed: %s", exc)
+        return json.dumps(
+            {"limit": limit, "count": 0, "articles": [], "window_used": None, "error": str(exc)},
+            ensure_ascii=False,
+        )
+
+    if not rows:
+        return json.dumps(
+            {"limit": limit, "count": 0, "articles": [], "window_used": None},
+            ensure_ascii=False,
+        )
+
+    # Pass 1: recency expansion
+    filtered, window = _filter_news_by_recency(rows, target_count=limit)
+
+    # Pass 2: source diversity cap
+    diverse = _enforce_news_source_diversity(filtered, max_per_source=4)
+
+    # Trim to requested limit
+    selected = diverse[:limit]
+
+    # Attach matched_symbol via news regex
+    watchlist = get_symbols()
+    enriched = _attach_matched_symbol(selected, watchlist)
+
+    # Format published_at + add rank
+    final: list = []
+    for i, a in enumerate(enriched, start=1):
+        final.append(
+            {
+                "rank":         i,
+                "title":        a.get("title"),
+                "source_site":  a.get("source_site"),
+                "url":          a.get("url"),
+                "published_at": _format_published_at(a.get("published_at")),
+                "summary":      a.get("summary"),
+                "category":     a.get("category"),
+                "symbol":       a.get("symbol"),  # original DB symbol
+                "matched_symbol": a.get("matched_symbol"),
+            }
+        )
+
+    return json.dumps(
+        {"limit": limit, "count": len(final), "window_used": window, "articles": final},
+        ensure_ascii=False,
+        default=str,
+    )
+
+
+@mcp.tool()
+def compute_trade_setup_metrics(
+    symbol: str,
+    direction: str,
+    entry: float,
+    sl: float,
+    tp1: float,
+    tp2: float,
+    base_conviction: int,
+    pred_direction: str = None,
+    pred_confidence: float = None,
+    ff_label: str = None,
+    ff_relative_mag: float = None,
+    vol_label: str = None,
+    vol_ratio_20d: float = None,
+    rsi_value: float = None,
+    rsi_label: str = None,
+    macd_label: str = None,
+    news_negative_count: int = 0,
+) -> str:
+    """
+    Validate a trade setup and compute R:R + adjusted conviction + position size.
+
+    Claude picks symbol, direction, entry, sl, tp1, tp2, and base_conviction
+    (1-10) from price action and S/R judgment. This tool runs the deterministic
+    math: R:R formula, conviction adjustments (Pred/FF/Vol deltas),
+    position bracket lookup, SHORT gate validation. See v2 Step 9.
+
+    Returns valid=false (with error_msg) when:
+      - entry == sl, or wrong sign for direction
+      - R:R < 1.2
+      - SHORT setup fails the gate (RSI > 70, MACD = BEARISH_CROSS, >=1 NEGATIVE news)
+      - adjusted_score < 5 (no qualifying position bracket)
+
+    Args:
+        symbol: Ticker symbol (echoed back in response).
+        direction: 'LONG' or 'SHORT'.
+        entry, sl, tp1, tp2: Trade levels (numbers).
+        base_conviction: Integer 1-10 picked by Claude before adjustments.
+        pred_direction, pred_confidence: From bundle.raw — used for ±1 adjust.
+        ff_label, ff_relative_mag: From bundle.raw — used for FF adjust + dot bien note.
+        vol_label, vol_ratio_20d: From bundle.raw — used for Vol adjust + dot bien note.
+        rsi_value, rsi_label, macd_label: From bundle.raw — for SHORT gate + unconfirmed-vol note.
+        news_negative_count: How many recent news for this symbol have NEGATIVE sentiment
+                            (Claude classifies; default 0 means SHORT gate fails).
+    """
+    direction = direction.upper()
+
+    # Step 1: R:R + level validation
+    rr_valid, rr_str, rr_value, rr_err = _compute_rr(entry, sl, tp1, direction)
+    if not rr_valid:
+        return json.dumps(
+            {
+                "symbol":              symbol.upper(),
+                "valid":               False,
+                "error_msg":           rr_err,
+                "rr":                  None,
+                "rr_value":            None,
+                "passes_min_rr":       False,
+                "passes_short_gate":   None,
+                "adjusted_score":      None,
+                "position_pct":        None,
+                "conviction_notes":    [],
+            },
+            ensure_ascii=False,
+        )
+
+    passes_min_rr = rr_value >= _MIN_ACCEPTABLE_RR
+
+    # Step 2: TP2 sanity (must be beyond TP1 in same direction)
+    tp2_valid = (
+        (direction == "LONG"  and tp2 > tp1)
+        or (direction == "SHORT" and tp2 < tp1)
+    )
+
+    # Step 3: SHORT gate (only for SHORT direction)
+    if direction == "SHORT":
+        gate_pass = _passes_short_gate(rsi_value, macd_label, news_negative_count)
+    else:
+        gate_pass = None
+
+    # Step 4: conviction adjustments
+    adjusted, notes = _apply_conviction_adjustments(
+        base_score=int(base_conviction),
+        direction=direction,
+        pred_dir=pred_direction,
+        pred_confidence=pred_confidence,
+        ff_label=ff_label,
+        ff_relative_mag=ff_relative_mag,
+        vol_label=vol_label,
+        vol_ratio_20d=vol_ratio_20d,
+        rsi_label=rsi_label,
+        macd_label=macd_label,
+    )
+
+    position_pct = _position_pct_for(adjusted)
+
+    # Step 5: aggregate validity
+    invalid_reasons: list = []
+    if not passes_min_rr:
+        invalid_reasons.append(f"R:R {rr_value} < {_MIN_ACCEPTABLE_RR}")
+    if not tp2_valid:
+        invalid_reasons.append("tp2 must be beyond tp1 in same direction")
+    if direction == "SHORT" and not gate_pass:
+        invalid_reasons.append(
+            "SHORT gate failed (need RSI>70, MACD=BEARISH_CROSS, >=1 NEGATIVE news)"
+        )
+    if position_pct is None:
+        invalid_reasons.append(f"adjusted score {adjusted} below 5 — no position bracket")
+
+    is_valid = len(invalid_reasons) == 0
+
+    return json.dumps(
+        {
+            "symbol":            symbol.upper(),
+            "direction":         direction,
+            "valid":             is_valid,
+            "error_msg":         "; ".join(invalid_reasons) if invalid_reasons else None,
+            "rr":                rr_str,
+            "rr_value":          rr_value,
+            "passes_min_rr":     passes_min_rr,
+            "passes_short_gate": gate_pass,
+            "tp2_valid":         tp2_valid,
+            "base_conviction":   int(base_conviction),
+            "adjusted_score":    adjusted,
+            "position_pct":      position_pct,
+            "conviction_notes":  notes,
+        },
+        ensure_ascii=False,
+        default=str,
+    )
+
+
+@mcp.tool()
+def compute_score_only(signal_data: dict) -> str:
+    """
+    Compute the composite score for a hypothetical signal dict.
+
+    Use this for what-if analysis when you have a custom signal_data dict
+    (not necessarily a real symbol). For a real symbol, prefer
+    get_dashboard_bundle(symbol) which also runs cleaning + conflict detection.
+
+    Args:
+        signal_data: dict with keys rsi_value, macd_label, pred_direction,
+                     pred_change_pct, pred_confidence, pred_range_low,
+                     pred_range_high, close, ff_label, vol_label.
+                     Missing keys treated as None (zero contribution).
+    """
+    if not isinstance(signal_data, dict):
+        return json.dumps(
+            {"error": "signal_data must be a dict", "score": None},
+            ensure_ascii=False,
+        )
+    return json.dumps(_compute_score(signal_data), ensure_ascii=False, default=str)
 
 
 if __name__ == "__main__":
