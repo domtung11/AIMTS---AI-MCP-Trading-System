@@ -26,4 +26,4 @@ pytest-cov>=5.0.0
 
 # ─── Gold Sponsor — cài thủ công sau khi có key (vnstock-installer) ─────────────────────────────
 # vnstock-data, vnstock-pipeline, vnstock-ta, vnstock-news
-# KHÔNG có trên PyPI — cài theo hướng dẫn trong INSTALL.md
+# KHÔNG có trên PyPI — cài theo hướng dẫn trong README.md §9 (Installation & Setup, Step 4)

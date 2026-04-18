@@ -1,8 +1,8 @@
 # AIMTS — AI MCP Trading System
 **Developer:** Tùng (Đỗ Mạnh Tùng) | **CEO / Project Owner:** Vũ Quang Thụy (ATG)
-**Current version:** v0.6.0-dev (Sprint 6a — Foreign Flow) | Dashboard milestone done
-**Next:** Sprint 5b — Docker + CI / Sprint 6b — Volume Confirmation
-**Last updated:** 2026-04-16
+**Current version:** v0.8.0-dev (Sprint 7 — Calculation Offload) | Dashboard prompts now call typed tools instead of computing scoring/conflicts/news 2-pass by hand
+**Next:** Sprint 5b — Docker + CI
+**Last updated:** 2026-04-18
 
 ---
 
@@ -12,13 +12,14 @@ AIMTS is a Vietnamese stock market AI assistant built on top of the Model Contex
 
 **Approved architecture:** Human-in-the-loop hybrid (Direction 1). The scheduler runs automatically at `SCHEDULER_EOD_TIME` (default 15:00 ICT, deployment 15:15), but Claude Desktop does NOT auto-push reports. The user reviews Claude's synthesis and manually approves before sending to Telegram.
 
-**End-state vision (Sprint 6a):**
+**End-state vision (Sprint 7):**
 ```
 scheduler.py:
   → gap-fill: check last 7 days, backfill any missing data
   → fetch today's EOD prices for all symbols
   → compute RSI/MACD signals
   → fetch foreign flow (khối ngoại)
+  → compute volume confirmation signals
   → crawl news (vnstock_news)
   → run TimesFM AI predictions (if enabled)
   → user opens Claude Desktop after all jobs complete
@@ -93,30 +94,7 @@ python server.py
 ### 3.5 — Python version (RESOLVED)
 Python upgraded from 3.10.6 → 3.14.4. `vnstock_news` v2.2.0 and `scipy` are now available. The `lxml` package must also be installed for XML sitemap parsing (`pip install lxml`).
 
-**Python 3.11 upgrade path (do before Sprint 4 news work):**
-```powershell
-# 1. Delete old venv
-Remove-Item -Recurse -Force "C:\Users\Tung Manh Do\.venv"
-
-# 2. Install Python 3.11 from python.org, tick "Add to PATH"
-# Verify:
-py -3.11 --version
-
-# 3. Create new venv at SAME PATH
-py -3.11 -m venv "C:\Users\Tung Manh Do\.venv"
-
-# 4. Bootstrap pip (vnstock_installer venv has no pip by default)
-& "C:\Users\Tung Manh Do\.venv\Scripts\python.exe" -m ensurepip --upgrade
-
-# 5. Install public packages
-& "C:\Users\Tung Manh Do\.venv\Scripts\python.exe" -m pip install -r requirements.txt
-
-# 6. Reinstall Gold packages via vnstock_installer
-& "C:\Users\Tung Manh Do\.venv\Scripts\python.exe" -m pip install --extra-index-url https://vnstocks.com/api/simple vnstock_installer
-& "C:\Users\Tung Manh Do\.venv\Scripts\python.exe" -m vnstock_installer
-
-# claude_desktop_config.json does NOT need changes — path is the same
-```
+Reinstall path (if venv ever needs rebuilding): see README §9 Steps 2–4.
 
 ### 3.6 — Vnstock API rules
 - `source=` parameter is **mandatory** in ALL `vnstock_data` calls (since v2.1.0)
@@ -167,13 +145,23 @@ from modules.fetcher import fetch_price_history_data
 # GOOD: paste fetcher.py first, use the real function name
 ```
 
+### 3.12 — Always pass `write_through=True` when reconfiguring stderr in MCP subprocess
+`sys.stderr.reconfigure(encoding='utf-8')` (without `write_through=True`) silently switches stderr to a buffered TextIOWrapper. Because Claude Desktop pipes stderr (it's not a TTY), the underlying `BufferedWriter` accumulates ~8KB before flushing — so `logger.info()` calls during normal MCP tool execution never reach the log file until process shutdown. Only startup entries (vnstock banner + migrations + handshake = ~2KB) flush once and then everything else gets stuck.
+```python
+# CORRECT:
+sys.stderr.reconfigure(encoding='utf-8', line_buffering=True, write_through=True)
+# WRONG (logs frozen after startup):
+sys.stderr.reconfigure(encoding='utf-8')
+```
+`PYTHONUNBUFFERED=1` env var does NOT help once `reconfigure()` has run — the new wrapper has its own buffering state independent of the env var. Also: always pair the stderr stream handler with a `RotatingFileHandler` writing to `logs/mcp-server.log` (mirror `scheduler.py` pattern) so logs survive even if Claude Desktop's stderr capture changes between releases.
+
 ---
 
 ## 4. CODEBASE ARCHITECTURE
 
 ```
 vnstock-mcp/
-├── server.py              # FastMCP server, 24 MCP tools, STDIO transport
+├── server.py              # FastMCP server, 26 MCP tools, STDIO transport
 ├── scheduler.py           # Standalone APScheduler process (6 jobs)
 ├── config.py              # pydantic-settings, loads from .env
 ├── conftest.py            # pytest path fix: sys.path.insert(0, ...) for Windows
@@ -198,7 +186,8 @@ vnstock-mcp/
 │       ├── trader-workflow.jpg
 │       └── trader_workflow.drawio
 ├── logs/
-│   ├── scheduler.log      # Rotating 5MB×3, English only
+│   ├── scheduler.log      # Rotating 5MB×3, English only (from scheduler.py)
+│   ├── mcp-server.log     # Rotating 5MB×3, English only (from server.py - backup of stderr capture)
 │   └── timesfm.log        # TimesFM service log (from start_with_timesfm.py)
 ├── migrations/
 │   ├── 001_init.sql       # price_history + fetch_log tables
@@ -206,7 +195,8 @@ vnstock-mcp/
 │   ├── 003_signals.sql    # signals table
 │   ├── 004_news.sql       # news_articles table
 │   ├── 005_predictions.sql # predictions table (Sprint 5a)
-│   └── 006_foreign_flow.sql # foreign_flow table (Sprint 6a)
+│   ├── 006_foreign_flow.sql # foreign_flow table (Sprint 6a)
+│   └── 007_volume_signals.sql # volume_signals table (Sprint 6b)
 ├── modules/
 │   ├── auth.py            # register_vnstock(), get_db_connection(), ping_db(), init_db()
 │   ├── fetcher.py         # Vnstock API wrappers (source= mandatory)
@@ -233,10 +223,38 @@ vnstock-mcp/
 │   │                      # send_message() + send_telegram_alert(), 4096-char truncation
 │   ├── predictor.py       # TimesFM microservice HTTP client (Sprint 5a)
 │   │                      # predict_symbol(), predict_batch(), _store_predictions()
-│   └── foreign_flow.py    # Foreign Flow (Khoi Ngoai) module (Sprint 6a)
-│                          # fetch_and_store(), compute_flow_signals(), get_latest_flow()
-│                          # fetch_flow_batch() for EOD job, enhanced metrics:
-│                          #   room_pct, foreign_pct, relative_mag
+│   ├── foreign_flow.py    # Foreign Flow (Khoi Ngoai) module (Sprint 6a)
+│   │                      # fetch_and_store(), compute_flow_signals(), get_latest_flow()
+│   │                      # fetch_flow_batch() for EOD job, enhanced metrics:
+│   │                      #   room_pct, foreign_pct, relative_mag
+│   ├── volume_confirm.py  # Volume Confirmation module (Sprint 6b, ~520 lines)
+│   │                      # compute_volume_signals(symbol, target_date, force, persist)
+│   │                      # get_latest_volume(symbol, days=30), compute_volume_batch()
+│   │                      # Reads OHLCV from price_history (no API fetch)
+│   │                      # 5-enum signals: STRONG_BULLISH/BULLISH/NEUTRAL/BEARISH/STRONG_BEARISH
+│   │                      # Uses storage.fetch_ohlcv + holiday.get_trading_days
+│   ├── scoring.py         # Sprint 7 — composite score 0-100 (RSI 25 + MACD 15 + Pred 20 + FF 15 + Vol 10 + Alignment 15)
+│   │                      # compute_score(signal_data) -> dict, compute_alignment(),
+│   │                      # compute_rr(entry, sl, tp1, direction), position_pct_for(score),
+│   │                      # apply_conviction_adjustments(...), passes_short_gate(...)
+│   │                      # Pinned numbers: VCB=75.28, MWG=25.36, HPG=26.00, FPT=36.53
+│   ├── conflicts.py       # Sprint 7 — 13 per-symbol CHECK 5 rules + cross-agent rule 14
+│   │                      # detect_conflicts(signal_data) -> list[dict]
+│   │                      # detect_cross_agent_disagreements(merged_outputs)
+│   ├── validation.py      # Sprint 7 — per-rule validators (no fixes, returns issue list)
+│   │                      # validate_enum, validate_numeric_range, validate_positive,
+│   │                      # validate_forecast_length, validate_symbol_data(data)
+│   ├── cleaning.py        # Sprint 7 — applies CHECK 2+3 fixes (clamp/null/truncate/recompute)
+│   │                      # clean_symbol_data(raw) -> (cleaned, log)
+│   │                      # consensus_date(symbol_list) -> (date, outliers) for CHECK 4
+│   │                      # summarize_status(log) -> "clean"|"fixed"|"errored"
+│   ├── orchestration.py   # Sprint 7 — Section 1.3 batch allocation + CHECK 1 merge
+│   │                      # allocate_batches(symbols, n_batches=5)
+│   │                      # merge_agent_outputs(batches, master) -> (merged, dups, missing)
+│   └── news_filter.py     # Sprint 7 — v2 Step 5 mechanical filters
+│                          # filter_by_recency (Pass 1: 48h->72h->7d expansion)
+│                          # enforce_source_diversity (Pass 2: max 4 per source)
+│                          # format_published_at, attach_matched_symbol
 ├── timesfm-service/       # TimesFM prediction microservice (Sprint 5a)
 │   ├── main.py            # FastAPI app at localhost:8100
 │   ├── config.py          # Service configuration (model, device, thresholds)
@@ -255,14 +273,19 @@ vnstock-mcp/
     ├── test_sprint4_telegram.py # 28 tests (Telegram alerter, config, truncation)
     ├── test_sprint5_prediction.py # 32 tests (TimesFM predictor, MCP tools, config)
     ├── test_foreign_flow.py   # 46 tests (foreign flow signals, enhanced metrics, MCP tools, EOD)
-    └── test_gap_fill.py       # 15 tests (gap detection, fill, onboarding)
+    ├── test_gap_fill.py       # 15 tests (gap detection, fill, onboarding)
+    ├── test_volume_confirm.py # 55 tests (volume signal labels, streak, ratios, cache, batch + EOD, MCP tools, config, helpers)
+    ├── test_scoring.py        # 80 tests (Sprint 7: v4 worked examples + R:R + alignment + conviction + SHORT gate)
+    ├── test_conflicts.py      # 29 tests (Sprint 7: 13 per-symbol + cross-agent + multi-rule)
+    ├── test_validation_cleaning.py # 50 tests (Sprint 7: enum/numeric validators + clean + consensus + batch alloc + merge)
+    └── test_news_filter.py    # 26 tests (Sprint 7: recency expansion + source cap + format + matched_symbol)
 ```
 
 **Key design principle:** `eod_job.py` is the single source of truth for EOD fetch logic. Both `scheduler.py` (automated) and `trigger_eod_fetch` MCP tool (manual) call `run_eod_job()` from here. Never duplicate fetch logic.
 
 ---
 
-## 5. MCP TOOLS (24 total)
+## 5. MCP TOOLS (31 total)
 
 ### Sprint 1 — Core fetch (7 tools)
 | Tool | Description |
@@ -316,6 +339,23 @@ vnstock-mcp/
 | `get_foreign_flow` | Get foreign flow data for a symbol (days=30 default), includes signal labels + enhanced metrics |
 | `fetch_foreign_flow_history` | Fetch and store historical foreign flow data from vnstock API + compute signals |
 
+### Sprint 6b — Volume Confirmation (2 tools)
+| Tool | Description |
+|---|---|
+| `get_volume_signals` | Get volume confirmation signals for a symbol (days=30 default), shows volume_ratio_20d/10d, signal label, streak |
+| `compute_volume_history` | Backfill volume signals for last N trading days (no API fetch needed; reads from price_history) |
+
+### Sprint 7 — Calculation Offload (5 tools)
+Move dashboard math out of Claude prompts into local Python. Saves tokens; keeps Claude focused on narrative + judgment. See `prompts/aimts_dashboard_prompt_v2.md` and `prompts/aimts_orchestrator_v4.md` for usage.
+
+| Tool | Description |
+|---|---|
+| `get_dashboard_bundle` | Per-symbol bundle: raw + derived score 0-100 + score_breakdown + alignment_detail + conflicts (13 rules) + validation_status + short_gate_tech_pass. Calls internal helpers directly (no JSON round-trip via analyze_symbol) |
+| `rank_watchlist` | Score full watchlist (calls bundle for each), sort by score desc, return top_k. Also surfaces cross-agent disagreement conflicts (rule 14) |
+| `select_news_for_dashboard` | Apply v2 Step 5 mechanical filters: Pass 1 recency (48h→72h→7d), Pass 2 source diversity (max 4/source), format published_at as DD/MM/YYYY HH:MM, attach matched_symbol via news regex |
+| `compute_trade_setup_metrics` | Validate trade setup levels + R:R + conviction adjustments (Pred/FF/Vol ±1) + position bracket (8-10→5, 6-7→3, 5→2) + SHORT gate. Claude picks levels; tool runs the math |
+| `compute_score_only` | Score a hypothetical signal dict (no DB lookup). Backward-compat / what-if analysis |
+
 ---
 
 ## 6. WATCHLIST
@@ -340,7 +380,7 @@ All job times derive from `SCHEDULER_EOD_TIME` (default `15:00`, deployment `15:
 |---|---|---|---|
 | `cache_clear` | `SCHEDULER_CACHE_CLEAR_TIME` (09:00) Mon–Fri | Clear analyst RAM cache before trading day | 3600s |
 | `warmup` | EOD_TIME - 5min Mon–Fri | Pre-heat DB connection before EOD job | 120s |
-| `eod_fetch` | `SCHEDULER_EOD_TIME` Mon–Fri | Gap-fill + EOD fetch + signals + foreign flow + predictions | 3600s |
+| `eod_fetch` | `SCHEDULER_EOD_TIME` Mon–Fri | Gap-fill + EOD fetch + signals + foreign flow + volume + predictions | 3600s |
 | `news_crawl` | EOD_TIME + 2min Mon–Fri | Post-EOD news crawl from financial sites | 3600s |
 | `prediction` | EOD_TIME + 5min Mon–Fri | TimesFM batch predictions for watchlist (if `TIMESFM_ENABLED`) | 3600s |
 | `db_keepalive` | Every `DB_KEEPALIVE_INTERVAL_MINUTES` (30 min), all week | `SELECT 1` to keep TCP connection alive (if interval > 0) | 60s |
@@ -360,6 +400,7 @@ All job times derive from `SCHEDULER_EOD_TIME` (default `15:00`, deployment `15:
 | `news_articles` | 004_news.sql | symbol (nullable), title, source_site, url (UNIQUE), published_at, fetched_at, summary, content, category, author |
 | `predictions` | 005_predictions.sql | symbol, prediction_date, target_date, horizon_day, predicted_close, quantile_10/50/90, direction, confidence, model_version |
 | `foreign_flow` | 006_foreign_flow.sql | symbol, flow_date, buy/sell_volume/value, net_volume/value, room_remaining/total/pct, foreign_pct, relative_mag, signal_label, streak_days |
+| `volume_signals` | 007_volume_signals.sql | symbol, signal_date, volume, close, price_change_pct, avg_volume_20d/10d, volume_ratio_20d/10d, signal_label (STRONG_BULLISH/BULLISH/NEUTRAL/BEARISH/STRONG_BEARISH), streak_days |
 
 All tables owned by user `vnstock`. Each migration must end with:
 ```sql
@@ -419,6 +460,11 @@ TIMESFM_REQUEST_TIMEOUT=30
 
 # Foreign Flow (Sprint 6a)
 FOREIGN_FLOW_ENABLED=true
+
+# Volume Confirmation (Sprint 6b)
+VOLUME_CONFIRM_ENABLED=true
+VOLUME_HIGH_RATIO=1.5
+VOLUME_STRONG_RATIO=2.0
 ```
 
 Config constraints:
@@ -433,7 +479,7 @@ Config constraints:
 ## 10. CACHE ARCHITECTURE
 
 Two separate in-process RAM caches (both in `server.py` / `analyst.py`).
-Note: Foreign flow module has **no RAM cache** — DB-only storage, data accessed infrequently.
+Note: Foreign flow and volume_confirm modules have **no RAM cache** — DB-only storage, data accessed infrequently.
 
 **Analyst cache (`_price_cache` in `analyst.py`):**
 - Activates only during the ~few minutes the EOD job runs at 15:00
@@ -466,12 +512,13 @@ Note: Foreign flow module has **no RAM cache** — DB-only storage, data accesse
 5. Retry: 3 attempts per symbol, backoff 5s → 10s → 20s
 6. Compute signals: `compute_signals(force=True)` in `analyst.py` (overwrites stale signals)
 7. Fetch foreign flow: `fetch_flow_batch()` from `foreign_flow.py` (if `FOREIGN_FLOW_ENABLED`)
-8. TimesFM predictions: `predict_batch()` from `predictor.py` (if `TIMESFM_ENABLED`)
-9. Log to `fetch_log` + `scheduler_run` tables
+8. Compute volume confirmation: `compute_volume_batch()` from `volume_confirm.py` — reads OHLCV directly from price_history (no API fetch), classifies into 5-label enum (if `VOLUME_CONFIRM_ENABLED`)
+9. TimesFM predictions: `predict_batch()` from `predictor.py` (if `TIMESFM_ENABLED`)
+10. Log to `fetch_log` + `scheduler_run` tables
 
 `force=True` parameter on `trigger_eod_fetch` MCP tool bypasses trading day check.
 
-**Symbol onboarding** (`_onboard_symbol()` in `server.py`): when `add_to_watchlist()` adds a new symbol (status="added"), it auto-fetches ~1100 days of price history (for TimesFM), 100 days of foreign flow, and computes initial RSI/MACD signals.
+**Symbol onboarding** (`_onboard_symbol()` in `server.py`): when `add_to_watchlist()` adds a new symbol (status="added"), it auto-fetches ~1100 days of price history (for TimesFM), 100 days of foreign flow, and ~100 days of volume signals, and computes initial RSI/MACD signals.
 
 ---
 
@@ -523,9 +570,11 @@ Insights().screener()
 | S5a | Make it predict (TimesFM) | ✅ Done | — | modules/predictor.py, timesfm-service/, 005_predictions.sql, 2 MCP tools, 32 tests |
 | S5b | Make it solid | 📋 Planned | — | Docker, test coverage >80% all modules |
 | S6a | Track foreign flow | ✅ Done | — | modules/foreign_flow.py, 006_foreign_flow.sql, 2 MCP tools, scoring rebalance (5-component), gap-fill + symbol onboarding, 46+15 tests |
-| S6b | Make it complete | 📋 Planned | — | Volume confirmation, intraday, FX, macro, full README |
+| S6b | Volume confirmation | ✅ Done | — | modules/volume_confirm.py, 007_volume_signals.sql, 2 MCP tools (24→26), scoring rebalance (Pred 30→20, +Volume 10), 4-way alignment, 55 tests |
+| S7  | Calculation offload | ✅ Done | — | 6 new modules (scoring/conflicts/validation/cleaning/orchestration/news_filter), 5 new MCP tools (26→31), prompts v2/v4 strip ~290 lines of inline formula, 80+29+50+26 tests |
+| S6c | Make it complete | 📋 Planned | — | Intraday data, FX rates, macro indicators, full README |
 
-**Total tests:** 346 across 13 test files (30+15+15+26+38+16+31+42+12+28+32+46+15)
+**Total tests:** 586 across 18 test files (30+15+15+26+38+16+31+42+12+28+32+46+15+55+80+29+50+26)
 
 ### Sprint 3 key technical decisions:
 - RSI(14) and MACD(12,26,9) implemented in pure pandas (not vnstock_ta directly) for reliability
@@ -587,10 +636,42 @@ Insights().screener()
 - vnstock_data v3.0.1 VCI Trading explorer crashes on empty DataFrame (AttributeError on `.columns.str.replace()`) → defensive catch in `fetcher.py::fetch_foreign_trade()` returns empty DataFrame
 - Monkeypatch for local imports: when a function uses `from X import Y` inside its body, patch at source (`X.Y`) not at usage module
 
+### Sprint 6b key technical decisions:
+- Volume reads OHLCV directly from `price_history.volume` (BIGINT) — no separate API fetch needed (unlike FF)
+- Mirrors Foreign Flow architecture: same 5-enum signal pattern, same DB table layout, same EOD batch wrapper
+- 5 signal labels: STRONG_BULLISH (price up + vol >= 2.0x), BULLISH (>= 1.5x), NEUTRAL, BEARISH, STRONG_BEARISH
+- 20-day average is the primary baseline (drives signal_label); 10-day average is display-only (for dashboard)
+- PRICE_CHANGE_NOISE_PCT = 0.1 — moves smaller than 0.1% are NEUTRAL regardless of volume
+- Scoring rebalanced: 6 components (RSI 25 + MACD 15 + Pred 20 + FF 15 + **Volume 10** + Alignment 15 = 100)
+- Alignment expanded from 3-way to 4-way (RSI + MACD + FF + Volume): 4=15, 3=12, 2=8, 1=4, 0=0
+- Integrated into EOD pipeline after FF, before predictions — no separate scheduler job
+- DB-only storage (no RAM cache) — same as FF
+- Symbol onboarding fetches ~100d backfill via `compute_volume_history` MCP tool
+- Orchestrator verification CHECK 5 extended with Vol/Forecast, Vol/MACD, Vol/FF disagreements + "khoi luong chua xac nhan" warning
+
 ### Dashboard prompt v2 key decisions:
 - 2-pass news selection in STEP 5: recency filter first (48h → 72h → 7d expansion), then importance ranking
 - STEP 10 mandatory rules: JS string escaping (`\"`, `\u201c`/`\u201d`) + HTML UTF-8 preservation (never `\uXXXX` in HTML)
 - Prevents Claude Desktop from converting Vietnamese HTML text to Unicode escapes (which render as literal `\u1EA5t`)
+
+### Sprint 7 key technical decisions:
+- Move all deterministic dashboard math (composite scoring, R:R, conviction ±1, position bracket, SHORT gate, 14 conflict rules, CHECK 2/3 clamps + recompute, CHECK 4 consensus, news 2-pass mechanical filters, batch allocation) into 6 pure-Python modules
+- Five new MCP tools wrap the modules: `get_dashboard_bundle` (per-symbol, fat), `rank_watchlist` (orchestrator-level), `select_news_for_dashboard`, `compute_trade_setup_metrics` (Claude picks levels, tool runs math), `compute_score_only` (what-if)
+- `get_dashboard_bundle` calls module-level helpers directly (NOT `analyze_symbol`) to skip the JSON round-trip — Plan-agent F2/F3
+- Treat `pred_direction ∈ {None, "", "N/A", "NEUTRAL"}` as equivalent — `analyze_symbol` returns "N/A" not None when no prediction row
+- `clean_symbol_data` truncates `pred_forecast_5d` first to 5 elements, THEN computes `pred_target_5d = forecast[-1]` — Plan-agent edge case 1
+- Conviction adjustments clamp to [1, 10]: base=9 + 3×(+1) → 10, base=2 + 2×(-1) → 1
+- `position_pct_for(score < 5)` returns None → caller discards the setup (v2 line 358 "5/10 or higher")
+- `passes_short_gate` requires news_negative_count from caller because sentiment is classified by Claude (not in DB) — Plan-agent F6
+- News recency uses `published_at` (not `fetched_at`) to avoid Friday-evening miss when EOD job runs at 09:00 next day
+- News source diversity does NOT pad to limit if fewer survive (returns what it has) — Plan-agent edge case 6
+- Date consensus tie-breaker: later (chronological) date wins — Plan-agent edge case 7
+- 14 conflict rules: 13 per-symbol in `modules/conflicts.py::PER_SYMBOL_RULES` + 1 cross-agent in `detect_cross_agent_disagreements`
+- Worked examples (VCB=75.28, MWG=25.36, HPG=26.00, FPT=36.53) pinned in `tests/test_scoring.py::test_v4_worked_example_*` — single source of truth, prompts strip them
+- v2 dashboard prompt Steps 3, 5, 9 stripped: ~225 lines of formula/example replaced with ~40 lines of tool-call instructions
+- v4 orchestrator prompt Sections 3, 4 (CHECK 2/3/5), 5, 6.1, 6.3, 6.7 stripped: ~290 lines of inline math removed
+- `compute_trade_setup_metrics` enforces ENTRY/SL sign per direction (LONG: sl<entry<tp1, SHORT: tp1<entry<sl), R:R ≥ 1.2, SHORT gate, position bracket — returns `valid: false` with `error_msg` on any violation
+- Tests: 80 (scoring) + 29 (conflicts) + 50 (validation+cleaning+orchestration) + 26 (news filter) = 185 new → 401 → 586 total
 
 ### Dashboard milestone completed:
 - `prompts/dashboard_prompt.md` — system prompt for HTML dashboard + Trade Setups section (Senior Trader persona, entry/SL/TP/R:R)
@@ -614,8 +695,11 @@ develop branch: Ahead of main (commit e120856) — docs + scoring formula + prom
 - [x] Run migration 004_news.sql on production DB (done)
 - [x] Run migration 005_predictions.sql on production DB (done)
 - [x] Run migration 006_foreign_flow.sql on production DB (done)
+- [x] Run migration 007_volume_signals.sql on production DB (done)
 - [x] Add lxml to requirements.txt (done)
 - [ ] Tag v0.4.0, v0.5.0, and v0.6.0 — Sprint 6a done on develop, ready to tag
+- [ ] Tag v0.7.0 — Sprint 6b done on develop, ready to tag
+- [ ] Tag v0.8.0 — Sprint 7 done on develop, ready to tag
 
 **Branch strategy:**
 - `main` = live, working code. Never edit directly.
@@ -639,6 +723,8 @@ v0.3.0 → Sprint 3 (RSI/MACD)
 v0.3.1 → Sprint 3 config improvements
 v0.4.0 → Sprint 4 (news + Telegram) ← ready to tag
 v0.5.0 → Sprint 5 (prediction + Docker) ← S5a done, ready to tag
+v0.7.0 → Sprint 6 (foreign flow + volume confirmation)
+v0.8.0 → Sprint 7 (calculation offload — dashboard math moves to Python)
 v1.0.0 → Sprint 6 (complete)
 ```
 
@@ -733,6 +819,8 @@ Before delivering any code, verify:
 - [ ] Config computed fields use multiplication, not @property
 - [ ] `modules/alerter.py` uses `httpx` (not `requests`) for Telegram calls
 - [ ] Telegram bot token and chat ID loaded from `.env` only (never hardcoded)
+- [ ] Volume signals validated end-to-end: compute_volume_signals returns 5-enum label, volume_signals table populated, dashboard shows 18 columns
+- [ ] Sprint 7 prompts (`aimts_dashboard_prompt_v2.md`, `aimts_orchestrator_v4.md`) call new MCP tools (`get_dashboard_bundle`, `rank_watchlist`, `select_news_for_dashboard`, `compute_trade_setup_metrics`) — they MUST NOT contain inline scoring formulas, conviction adjustment tables, conflict matrices, or news 2-pass logic. Single source of truth: `modules/scoring.py`, `conflicts.py`, `cleaning.py`, `news_filter.py`
 
 ---
 
@@ -770,3 +858,4 @@ Before delivering any code, verify:
 | Dashboard `\uXXXX` in HTML | Claude Desktop converts Vietnamese to Unicode escapes | Added mandatory rule: HTML must be plain UTF-8, `\uXXXX` only inside `<script>` |
 | vnstock_data v3.0.1 empty-data crash | VCI Trading explorer calls `.columns.str.replace()` on empty DataFrame with integer RangeIndex → `AttributeError` (wrapped in `RetryError`) | Defensive catch in `fetcher.py::fetch_foreign_trade()` returns empty DataFrame |
 | Local import monkeypatch fails | `from X import Y` inside function body resolves at call time → `@patch("usage_module.Y")` fails | Patch at source: `@patch("X.Y")` not `@patch("usage_module.Y")` |
+| MCP server logs frozen after startup | `sys.stderr.reconfigure(encoding='utf-8')` without `write_through=True` switches stderr to buffered TextIOWrapper; 8KB buffer never refills from sparse `logger.info()` calls during MCP tool execution | Pass `line_buffering=True, write_through=True` to both `reconfigure()` calls in server.py + scheduler.py; add `RotatingFileHandler` -> `logs/mcp-server.log` as backup capture (mirror scheduler.py pattern) |

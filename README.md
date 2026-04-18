@@ -5,7 +5,7 @@
 **Project:** AI MCP Trading System | **Owner:** ATG
 **Developer:** Tùng (Do Manh Tung) | **CEO / Stakeholder:** Vũ Quang Thụy (ATG)
 **Repository:** https://github.com/domtung11/vnstock-mcp (Private)
-**Current version:** v0.6.0-dev (Sprint 6a — Foreign Flow) | **Status:** Active development
+**Current version:** v0.8.0-dev (Sprint 7 — Calculation Offload) | **Status:** Active development
 
 ---
 
@@ -34,10 +34,10 @@
 
 AIMTS automates the full daily research cycle for Vietnamese stock market analysis:
 
-1. **At `SCHEDULER_EOD_TIME` (default 15:00, deployment 15:15) every trading day** — `scheduler.py` automatically detects and backfills any missing data from the last 7 days (gap-fill), then fetches today's EOD price data for all 32 watchlist symbols, computes RSI and MACD signals (with `force=True`), fetches foreign flow data, and stores everything in PostgreSQL. Holidays and weekends are skipped automatically.
+1. **At `SCHEDULER_EOD_TIME` (default 15:00, deployment 15:15) every trading day** — `scheduler.py` automatically detects and backfills any missing data from the last 7 days (gap-fill), then fetches today's EOD price data for all 32 watchlist symbols, computes RSI and MACD signals (with `force=True`), fetches foreign flow data, computes volume confirmation signals, and stores everything in PostgreSQL. Holidays and weekends are skipped automatically.
 2. **EOD + 2 min** — the scheduler crawls financial news from cafef, vietstock, and vneconomy, matching articles to watchlist symbols.
 3. **EOD + 5 min** — the scheduler runs TimesFM AI predictions for all watchlist symbols (5-day forecast with confidence intervals).
-4. **After all jobs complete** — the analyst opens Claude Desktop, runs a prompt, and Claude synthesizes price data, signals, foreign flow, news, and predictions from the database into a structured report.
+4. **After all jobs complete** — the analyst opens Claude Desktop, runs a prompt, and Claude synthesizes price data, signals, foreign flow, volume, news, and predictions from the database into a structured report.
 5. **One command** — the analyst reviews and instructs Claude to push the report to a Telegram group via `send_telegram` MCP tool.
 
 **Result:** ~10 minutes of human intervention per day. Everything else is automated.
@@ -76,6 +76,7 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 │                    │ price · signals  │                         │
 │                    │ news · predict   │                         │
 │                    │ foreign_flow     │                         │
+│                    │ volume_signals   │                         │
 │                    │ logs             │                         │
 │                    └──────────────────┘                         │
 └─────────────────────────────────────────────────────────────────┘
@@ -119,7 +120,9 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 | S5a | Make it predict | TimesFM AI price prediction — 5-day forecast + direction/confidence | ✅ Complete |
 | S5b | Make it solid | Docker deployment, CI-enforced test coverage >80% | 📋 Planned |
 | S6a | Track foreign flow | Foreign flow module + gap-fill + symbol onboarding + 2 MCP tools | ✅ Complete |
-| S6b | Make it complete | Volume confirmation, intraday data, FX rates, macro indicators | 📋 Planned |
+| S6b | Volume confirmation | Volume confirmation module + 2 MCP tools + scoring rebalance + 4-way alignment | ✅ Complete |
+| S7 | Calculation offload | Move dashboard math (scoring, conflicts, news 2-pass, R:R, conviction, validation) into Python modules + 5 new MCP tools | ✅ Complete |
+| S6c | Make it complete | Intraday data, FX rates, macro indicators | 📋 Planned |
 
 ---
 
@@ -146,7 +149,7 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 ```
 vnstock-mcp/
 │
-├── server.py                  # FastMCP server — 24 MCP tools, STDIO transport
+├── server.py                  # FastMCP server — 31 MCP tools, STDIO transport
 │                              # Hosts OHLCV RAM cache (TTL: OHLCV_CACHE_TTL_MINUTES)
 │
 ├── scheduler.py               # Standalone APScheduler process — 6 scheduled jobs:
@@ -194,7 +197,8 @@ vnstock-mcp/
 │   ├── 003_signals.sql        # signals table (RSI + MACD)
 │   ├── 004_news.sql           # news_articles table (Sprint 4a)
 │   ├── 005_predictions.sql    # predictions table (Sprint 5a — TimesFM forecasts)
-│   └── 006_foreign_flow.sql   # foreign_flow table (Sprint 6a)
+│   ├── 006_foreign_flow.sql   # foreign_flow table (Sprint 6a)
+│   └── 007_volume_signals.sql # volume_signals table (Sprint 6b)
 │
 ├── modules/
 │   ├── auth.py                # register_vnstock() + get_db_connection() + init_db()
@@ -235,10 +239,33 @@ vnstock-mcp/
 │   │                          # predict_symbol(), predict_batch(), _store_predictions()
 │   │                          # Graceful degradation if service is down
 │   │
-│   └── foreign_flow.py        # Foreign Flow (Khoi Ngoai) module (Sprint 6a)
-│                              # fetch_and_store(), compute_flow_signals(), get_latest_flow()
-│                              # fetch_flow_batch() for EOD job, enhanced metrics:
-│                              #   room_pct, foreign_pct, relative_mag
+│   ├── foreign_flow.py        # Foreign Flow (Khoi Ngoai) module (Sprint 6a)
+│   │                          # fetch_and_store(), compute_flow_signals(), get_latest_flow()
+│   │                          # fetch_flow_batch() for EOD job, enhanced metrics:
+│   │                          #   room_pct, foreign_pct, relative_mag
+│   │
+│   ├── volume_confirm.py      # Volume Confirmation module (Sprint 6b, ~520 lines)
+│   │                          # compute_volume_signals(symbol, target_date, force, persist)
+│   │                          # get_latest_volume(), compute_volume_batch() for EOD job
+│   │                          # Reads OHLCV directly from price_history (no API fetch)
+│   │                          # 5-enum: STRONG_BULLISH/BULLISH/NEUTRAL/BEARISH/STRONG_BEARISH
+│   │
+│   ├── scoring.py             # Sprint 7 — composite score 0-100 (RSI 25 + MACD 15 + Pred 20 + FF 15 + Vol 10 + Alignment 15)
+│   │                          # compute_score(), compute_alignment(), compute_rr(),
+│   │                          # apply_conviction_adjustments(), passes_short_gate(), position_pct_for()
+│   │
+│   ├── conflicts.py           # Sprint 7 — 13 per-symbol CHECK 5 rules + cross-agent rule 14
+│   │                          # detect_conflicts(), detect_cross_agent_disagreements()
+│   │
+│   ├── validation.py          # Sprint 7 — per-rule validators (no fixes, returns issue list)
+│   │
+│   ├── cleaning.py            # Sprint 7 — applies CHECK 2+3 fixes (clamp/null/truncate/recompute)
+│   │                          # clean_symbol_data(), consensus_date(), summarize_status()
+│   │
+│   ├── orchestration.py       # Sprint 7 — Section 1.3 batch allocation + CHECK 1 merge
+│   │                          # allocate_batches(), merge_agent_outputs()
+│   │
+│   └── news_filter.py         # Sprint 7 — v2 Step 5 mechanical filters (recency 48h→72h→7d, source diversity ≤4)
 │
 └── tests/
     ├── test_sprint1.py        # Core MCP tools (Sprint 1)
@@ -253,7 +280,12 @@ vnstock-mcp/
     ├── test_sprint4_telegram.py # Telegram alerter, config validation, message truncation (28 tests)
     ├── test_sprint5_prediction.py # TimesFM predictor, MCP tools, config, DB storage (32 tests)
     ├── test_foreign_flow.py   # Foreign flow signals, enhanced metrics, MCP tools, EOD (46 tests)
-    └── test_gap_fill.py       # Gap detection, fill, symbol onboarding (15 tests)
+    ├── test_gap_fill.py       # Gap detection, fill, symbol onboarding (15 tests)
+    ├── test_volume_confirm.py # Volume signal labels, streak, ratios, cache, batch + EOD, MCP tools, config (55 tests)
+    ├── test_scoring.py        # Sprint 7 — composite score, R:R, alignment, conviction, SHORT gate, v4 worked examples (80 tests)
+    ├── test_conflicts.py      # Sprint 7 — 13 per-symbol + cross-agent + multi-rule fixtures (29 tests)
+    ├── test_validation_cleaning.py # Sprint 7 — enum/numeric validators + clean + consensus + batch alloc + merge (50 tests)
+    └── test_news_filter.py    # Sprint 7 — recency expansion + source cap + format + matched_symbol (26 tests)
 ```
 
 **Key design principle:** `eod_job.py` is the single source of truth for EOD fetch logic. Both `scheduler.py` (automated 15:00 job) and the `trigger_eod_fetch` MCP tool (manual trigger) call `run_eod_job()` — no duplicated logic. Similarly, `news.py`'s `run_news_crawl()` is the single source of truth for news crawling.
@@ -269,7 +301,7 @@ vnstock-mcp/
 
 ## 6. MCP Tools Reference
 
-All 24 tools are accessible from Claude Desktop after server setup.
+All 31 tools are accessible from Claude Desktop after server setup.
 
 ### Sprint 1 — Core Data Tools (7 tools)
 
@@ -287,7 +319,7 @@ All 24 tools are accessible from Claude Desktop after server setup.
 
 | Tool | Description |
 |------|-------------|
-| `add_to_watchlist(symbol)` | Add a symbol to `watchlist.json`. Auto-onboards new symbols: fetches ~1100d price + 100d foreign flow + initial signals |
+| `add_to_watchlist(symbol)` | Add a symbol to `watchlist.json`. Auto-onboards new symbols: fetches ~1100d price + 100d foreign flow + ~100d volume signals + initial signals |
 | `remove_from_watchlist(symbol)` | Remove a symbol from `watchlist.json` |
 | `trigger_eod_fetch(force)` | Manually trigger EOD fetch + signal computation for all watchlist symbols. `force=True` overrides trading calendar check |
 | `get_scheduler_status(limit)` | Returns watchlist, last N scheduler runs, and upcoming public holidays (next 30 days) |
@@ -298,7 +330,7 @@ All 24 tools are accessible from Claude Desktop after server setup.
 |------|-------------|
 | `get_ohlcv(symbol, days)` | OHLCV price data for last N days, served from RAM cache (TTL 1h) or DB |
 | `get_signals(symbol, days)` | RSI + MACD signals from the `signals` table for last N days |
-| `analyze_symbol(symbol)` | Full snapshot: latest price + RSI + MACD + predictions + foreign flow. Computes on-the-fly with `persist=False` if no signals in DB (no DB pollution) |
+| `analyze_symbol(symbol)` | Full snapshot: latest price + RSI + MACD + predictions + foreign flow + volume. Computes on-the-fly with `persist=False` if no signals in DB (no DB pollution) |
 | `clear_ohlcv_cache(symbol)` | Clear OHLCV RAM cache — optionally per-symbol, or all entries if symbol is empty |
 | `clear_analyst_cache()` | Clear analyst price RAM cache — forces fresh DB read on next `analyze_symbol` call |
 
@@ -329,6 +361,25 @@ All 24 tools are accessible from Claude Desktop after server setup.
 |------|-------------|
 | `get_foreign_flow(symbol, days)` | Get foreign flow data (buy/sell volumes, net flow, signal labels, streak days, enhanced metrics) for last N days (default: 30). |
 | `fetch_foreign_flow_history(symbol, start, end, source)` | Fetch and store historical foreign flow data from vnstock API + compute signals. Use for initial backfill or manual data refresh. |
+
+### Sprint 6b — Volume Confirmation Tools (2 tools)
+
+| Tool | Description |
+|------|-------------|
+| `get_volume_signals(symbol, days)` | Get volume confirmation signals for last N days (default: 30). Returns volume, close, price_change_pct, avg_volume_20d/10d, volume_ratio_20d/10d, 5-enum signal label, and streak_days. |
+| `compute_volume_history(symbol, days)` | Backfill volume signals for last N trading days (default: 100). No API fetch — reads OHLCV directly from `price_history`. Used by symbol onboarding. |
+
+### Sprint 7 — Calculation Offload Tools (5 tools)
+
+Move dashboard math out of Claude prompts into local Python. Saves tokens; keeps Claude focused on narrative + judgment. See `prompts/aimts_dashboard_prompt_v2.md` and `prompts/aimts_orchestrator_v4.md` for usage.
+
+| Tool | Description |
+|------|-------------|
+| `get_dashboard_bundle(symbol)` | Per-symbol bundle: raw + derived score 0-100 + score_breakdown + alignment_detail + conflicts (13 rules) + validation_status + short_gate_tech_pass. Calls internal helpers directly (no JSON round-trip via `analyze_symbol`). |
+| `rank_watchlist(symbols, top_k)` | Score full watchlist (calls bundle for each), sort by score desc, return top_k. Surfaces cross-agent disagreement conflicts (rule 14). |
+| `select_news_for_dashboard(limit)` | Apply v2 Step 5 mechanical filters: Pass 1 recency (48h→72h→7d), Pass 2 source diversity (max 4/source), format `published_at` as DD/MM/YYYY HH:MM, attach `matched_symbol`. |
+| `compute_trade_setup_metrics(symbol, direction, entry, sl, tp1, tp2, base_conviction, ...)` | Validate trade setup levels + R:R + conviction adjustments (Pred/FF/Vol ±1) + position bracket (8-10→5%, 6-7→3%, 5→2%) + SHORT gate. Claude picks levels; tool runs the math. |
+| `compute_score_only(signal_data)` | Score a hypothetical signal dict (no DB lookup). Backward-compat / what-if analysis. |
 
 ---
 
@@ -415,6 +466,24 @@ Stores foreign investor (khoi ngoai) buy/sell data with derived signals.
 | `computed_at` | TIMESTAMPTZ | |
 
 Unique constraint: `(symbol, flow_date)`
+
+### `volume_signals` *(Sprint 6b)*
+Stores daily volume confirmation signals derived from `price_history`. No separate API fetch required.
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `symbol` | VARCHAR(10) | Stock ticker |
+| `signal_date` | DATE | Trading date |
+| `volume` | BIGINT | Today's volume (copied from price_history) |
+| `close` | NUMERIC | Today's closing price |
+| `price_change_pct` | NUMERIC | Day-over-day close % change |
+| `avg_volume_20d` / `avg_volume_10d` | NUMERIC | Rolling averages from price_history |
+| `volume_ratio_20d` / `volume_ratio_10d` | NUMERIC | volume / avg (20d drives signal, 10d display-only) |
+| `signal_label` | VARCHAR(20) | `STRONG_BULLISH`, `BULLISH`, `NEUTRAL`, `BEARISH`, `STRONG_BEARISH` |
+| `streak_days` | INTEGER | Consecutive days of same label |
+| `computed_at` | TIMESTAMPTZ | |
+
+Unique constraint: `(symbol, signal_date)`
 
 ### `fetch_log`
 Every fetch attempt logged here — symbol, data type, status (`success`/`error`), row count, error message, duration_ms.
@@ -512,6 +581,7 @@ psql -U postgres -d vnstock_mcp -f migrations/003_signals.sql
 psql -U postgres -d vnstock_mcp -f migrations/004_news.sql
 psql -U postgres -d vnstock_mcp -f migrations/005_predictions.sql
 psql -U postgres -d vnstock_mcp -f migrations/006_foreign_flow.sql
+psql -U postgres -d vnstock_mcp -f migrations/007_volume_signals.sql
 ```
 
 Grant table ownership to the `vnstock` user:
@@ -524,6 +594,7 @@ ALTER TABLE signals OWNER TO vnstock;
 ALTER TABLE news_articles OWNER TO vnstock;
 ALTER TABLE predictions OWNER TO vnstock;
 ALTER TABLE foreign_flow OWNER TO vnstock;
+ALTER TABLE volume_signals OWNER TO vnstock;
 ```
 
 > ⚠️ Each migration file must include `ALTER TABLE ... OWNER TO vnstock`. If adding future migrations, follow this pattern.
@@ -623,6 +694,11 @@ TIMESFM_REQUEST_TIMEOUT=30            # Seconds per request
 
 # ── Foreign Flow (Sprint 6a) ────────────────────────────────────────────
 FOREIGN_FLOW_ENABLED=true                # Set to false to skip foreign flow in EOD job
+
+# ── Volume Confirmation (Sprint 6b) ─────────────────────────────────────
+VOLUME_CONFIRM_ENABLED=true              # Set to false to skip volume computation in EOD job
+VOLUME_HIGH_RATIO=1.5                    # Volume/20d threshold for BULLISH/BEARISH
+VOLUME_STRONG_RATIO=2.0                  # Volume/20d threshold for STRONG_BULLISH/BEARISH
 ```
 
 **How values are read in code:**
@@ -665,7 +741,7 @@ The scheduler runs **6 jobs**:
 |-----|----------|--------|
 | `cache_clear` | 09:00 ICT, Mon–Fri | Clears analyst RSI/MACD RAM cache (stale from prior day) |
 | `warmup` | EOD_TIME - 5min, Mon–Fri | Pre-warms DB connection 5 minutes before EOD fetch |
-| `eod_fetch` | `SCHEDULER_EOD_TIME`, Mon–Fri | Gap-fill → OHLCV fetch → RSI/MACD signals → foreign flow → logs to `scheduler_run` |
+| `eod_fetch` | `SCHEDULER_EOD_TIME`, Mon–Fri | Gap-fill → OHLCV fetch → RSI/MACD signals → foreign flow → volume confirmation → logs to `scheduler_run` |
 | `news_crawl` | EOD_TIME + 2min, Mon–Fri | Crawls financial news from cafef, vietstock, vneconomy → matches to watchlist symbols → upserts to `news_articles` |
 | `prediction` | EOD_TIME + 5min, Mon–Fri | TimesFM batch predictions for all watchlist symbols (if `TIMESFM_ENABLED=true`) |
 | `db_keepalive` | Every 30 min, daily | Runs `SELECT 1` via `ping_db()` to keep TCP connection alive |
@@ -707,7 +783,8 @@ EOD_TIME   → scheduler fires EOD fetch (default 15:00, deployment 15:15)
                → fetches OHLCV for 32 symbols
                → computes RSI + MACD for each symbol
                → fetches foreign flow (khoi ngoai) data
-               → upserts to price_history + signals + foreign_flow tables
+               → computes volume confirmation signals (reads price_history, no API fetch)
+               → upserts to price_history + signals + foreign_flow + volume_signals tables
                → logs run to scheduler_run
 
 EOD + 2min → scheduler fires news crawl
@@ -722,7 +799,7 @@ EOD + 5min → scheduler fires TimesFM predictions (if enabled)
 After all  → Open Claude Desktop
               → Run:
                 "Analyze all symbols in my watchlist and give me a summary report"
-              → Claude reads prices, signals, news, and predictions from PostgreSQL
+              → Claude reads prices, signals, foreign flow, volume, news, and predictions from PostgreSQL
               → Synthesizes insights into structured report
               → Review the report
               → Instruct Claude to push report to Telegram via send_telegram tool
@@ -763,7 +840,7 @@ Run with coverage report:
 & "C:\Users\<YourUsername>\.venv\Scripts\python.exe" -m pytest tests/ --cov=. --cov-report=term-missing
 ```
 
-**Current test status:** 346 tests across 13 test files | Coverage: >80%
+**Current test status:** 586 tests across 18 test files | Coverage: >80%
 
 | Test file | Coverage area |
 |-----------|---------------|
@@ -780,6 +857,11 @@ Run with coverage report:
 | `test_sprint5_prediction.py` | TimesFM predictor: predict_symbol, get_predictions, config, DB storage, graceful degradation (32 tests) |
 | `test_foreign_flow.py` | Foreign flow signals, enhanced metrics, MCP tools, EOD integration (46 tests) |
 | `test_gap_fill.py` | Gap detection, fill, symbol onboarding (15 tests) |
+| `test_volume_confirm.py` | Volume signal labels, streak, ratio computation, cache, batch + EOD, MCP tools, config, helpers (55 tests) |
+| `test_scoring.py` | Composite score, R:R, 4-way alignment, conviction adjustments, SHORT gate, v4 Section 3 worked examples pinned (80 tests) |
+| `test_conflicts.py` | 13 per-symbol CHECK 5 rule fixtures + cross-agent rule 14 + multi-rule (29 tests) |
+| `test_validation_cleaning.py` | Enum + numeric validators, clamp/null/truncate, recompute pred_target, date consensus tie-breaker, batch alloc, merge dedup (50 tests) |
+| `test_news_filter.py` | Recency 48h→72h→7d expansion (frozen NOW), source cap 4, ISO→DD/MM/YYYY HH:MM, matched_symbol attach (26 tests) |
 
 **Monkeypatching rule:** Always patch at the module where the name is **used**, not where it is defined. This is the most common source of test failures on this project.
 
@@ -876,8 +958,10 @@ remove: remove: deprecated TCBS screener call
 | `v0.4.0` | Sprint 4 — News + Telegram | ✅ Complete (ready to tag) |
 | `v0.5.0` | Sprint 5 — TimesFM prediction | ✅ Complete (ready to tag) |
 | `v0.6.0` | Sprint 6a — Foreign flow + gap-fill + onboarding | ✅ Complete (ready to tag) |
-| `v1.0.0` | Sprint 6b — Full product | 📋 Planned |
+| `v0.7.0` | Sprint 6b — Volume confirmation + scoring rebalance | ✅ Complete (ready to tag) |
+| `v0.8.0` | Sprint 7 — Calculation offload (5 new tools, 6 new modules, 185 new tests) | ✅ Complete (ready to tag) |
+| `v1.0.0` | Sprint 6c — Full product | 📋 Planned |
 
 ---
 
-*Last updated: 2026-04-16 | v0.6.0-dev — Sprint 6a done, 346 tests, 24 MCP tools*
+*Last updated: 2026-04-18 | v0.8.0-dev — Sprint 7 done, 586 tests, 31 MCP tools*
