@@ -1,8 +1,8 @@
 # AIMTS — AI MCP Trading System
 **Developer:** Tùng (Đỗ Mạnh Tùng) | **CEO / Project Owner:** Vũ Quang Thụy (ATG)
-**Current version:** v0.8.0-dev (Sprint 7 — Calculation Offload) | Dashboard prompts now call typed tools instead of computing scoring/conflicts/news 2-pass by hand
+**Current version:** v0.8.5-dev (Sprint 5b.5 — Data-Layer Split) | Claude now emits the 10 dashboard data constants only and calls `render_dashboard(data, output_path)`; server injects into `renderers/template.html` and writes both the HTML file and a companion JSON archive. Saves ~23K output tokens per dashboard run vs v4. Prompts v2/v4 remain on disk as fallback.
 **Next:** Sprint 5b — Docker + CI
-**Last updated:** 2026-04-18
+**Last updated:** 2026-04-21
 
 ---
 
@@ -173,13 +173,21 @@ vnstock-mcp/
 ├── .env                   # Secrets — NEVER hardcode; no defaults in config.py
 ├── .env.template          # Template for new machines
 ├── prompts/
-│   ├── aimts_dashboard_prompt_v2.md  # Enhanced dashboard prompt v2 — improved execution fidelity
-│   ├── aimts_orchestrator_v4.md      # Multi-agent orchestrator for parallel dashboard generation
+│   ├── aimts_dashboard_prompt_v3.md  # ACTIVE — v3 (Sprint 5b.5) Step 10 calls render_dashboard MCP tool; ~880 lines lighter than v2
+│   ├── aimts_orchestrator_v5.md      # ACTIVE — v5 (Sprint 5b.5) Section 7 calls render_dashboard; no HTML echo
+│   ├── aimts_dashboard_prompt_v2.md  # Fallback — v2 emits inline HTML code block (pre-Sprint 5b.5)
+│   ├── aimts_orchestrator_v4.md      # Fallback — v4 emits inline HTML + code-block echo
 │   ├── manual_prompts.md             # Manual prompt templates for daily analysis
 │   └── archive/                      # Older prompt versions for reference
 │       ├── dashboard_prompt.md
 │       ├── dashboard_generation_with_subAgent_verification_prompt.md
 │       └── aimts_orchestrator_v3.md
+├── renderers/                        # Sprint 5b.5 — dashboard template + pure-Python renderer
+│   ├── __init__.py                   # Package marker
+│   ├── template.html                 # Fixed HTML template (878 lines) with 10 /*<<KEY>>*/ placeholders
+│   ├── render_html.py                # load_template / validate_data / inject_data / _resolve_output_path / write_outputs / render
+│   ├── SCHEMA.md                     # Per-field reference for the 10 required keys
+│   └── _build_template.py            # One-shot utility to rebuild template.html from a known-good dashboard
 ├── docs/
 │   ├── aimts_overview_for_non-technical-audience.md  # Business overview for CEO/stakeholders
 │   └── visuals/                                       # Workflow diagrams and style guides
@@ -251,10 +259,13 @@ vnstock-mcp/
 │   ├── orchestration.py   # Sprint 7 — Section 1.3 batch allocation + CHECK 1 merge
 │   │                      # allocate_batches(symbols, n_batches=5)
 │   │                      # merge_agent_outputs(batches, master) -> (merged, dups, missing)
-│   └── news_filter.py     # Sprint 7 — v2 Step 5 mechanical filters
-│                          # filter_by_recency (Pass 1: 48h->72h->7d expansion)
-│                          # enforce_source_diversity (Pass 2: max 4 per source)
-│                          # format_published_at, attach_matched_symbol
+│   ├── news_filter.py     # Sprint 7 — v2 Step 5 mechanical filters
+│   │                      # filter_by_recency (Pass 1: 48h->72h->7d expansion)
+│   │                      # enforce_source_diversity (Pass 2: max 4 per source)
+│   │                      # format_published_at, attach_matched_symbol
+│   └── si_cache.py        # 24h TTL file cache for Special Interest deep-dive bundles
+│                          # read_cache / write_cache / clear_cache
+│                          # Path: .cache/special_interest_<SYM>.json
 ├── timesfm-service/       # TimesFM prediction microservice (Sprint 5a)
 │   ├── main.py            # FastAPI app at localhost:8100
 │   ├── config.py          # Service configuration (model, device, thresholds)
@@ -272,20 +283,24 @@ vnstock-mcp/
     ├── test_signal_fix.py     # 12 tests (force/persist params, stale signal fix)
     ├── test_sprint4_telegram.py # 28 tests (Telegram alerter, config, truncation)
     ├── test_sprint5_prediction.py # 32 tests (TimesFM predictor, MCP tools, config)
-    ├── test_foreign_flow.py   # 46 tests (foreign flow signals, enhanced metrics, MCP tools, EOD)
-    ├── test_gap_fill.py       # 15 tests (gap detection, fill, onboarding)
+    ├── test_foreign_flow.py   # 61 tests (foreign flow signals, enhanced metrics, MCP tools, EOD)
+    ├── test_gap_fill.py       # 21 tests (gap detection, fill, onboarding)
     ├── test_volume_confirm.py # 55 tests (volume signal labels, streak, ratios, cache, batch + EOD, MCP tools, config, helpers)
-    ├── test_scoring.py        # 80 tests (Sprint 7: v4 worked examples + R:R + alignment + conviction + SHORT gate)
-    ├── test_conflicts.py      # 29 tests (Sprint 7: 13 per-symbol + cross-agent + multi-rule)
-    ├── test_validation_cleaning.py # 50 tests (Sprint 7: enum/numeric validators + clean + consensus + batch alloc + merge)
-    └── test_news_filter.py    # 26 tests (Sprint 7: recency expansion + source cap + format + matched_symbol)
+    ├── test_scoring.py        # 51 tests (Sprint 7: v4 worked examples + R:R + alignment + conviction + SHORT gate; parametrized)
+    ├── test_conflicts.py      # 23 tests (Sprint 7: 13 per-symbol + cross-agent + multi-rule; parametrized)
+    ├── test_validation_cleaning.py # 44 tests (Sprint 7: enum/numeric validators + clean + consensus + batch alloc + merge)
+    ├── test_news_filter.py    # 26 tests (Sprint 7: recency expansion + source cap + format + matched_symbol)
+    ├── test_setup_metrics_allow_low.py # 8 tests (Sprint 7: allow_low_score=True for Special Interest deep-dive)
+    ├── test_watchlist.py      # 15 tests (special_interest subset invariant + cascade drop on remove)
+    ├── test_si_cache.py       # 11 tests (Sprint 5b.5: 24h TTL file cache read/write/clear)
+    └── test_renderer.py       # 37 tests (Sprint 5b.5: template injection + validation + byte-identity + MCP integration)
 ```
 
 **Key design principle:** `eod_job.py` is the single source of truth for EOD fetch logic. Both `scheduler.py` (automated) and `trigger_eod_fetch` MCP tool (manual) call `run_eod_job()` from here. Never duplicate fetch logic.
 
 ---
 
-## 5. MCP TOOLS (31 total)
+## 5. MCP TOOLS (36 total)
 
 ### Sprint 1 — Core fetch (7 tools)
 | Tool | Description |
@@ -298,13 +313,15 @@ vnstock-mcp/
 | `get_cache_status` | Cache staleness status |
 | `query_db` | Read-only SQL query (max 1000 rows) |
 
-### Sprint 2 — Automation (4 tools)
+### Sprint 2 — Automation (6 tools, incl. Special Interest)
 | Tool | Description |
 |---|---|
 | `add_to_watchlist` | Add symbol to watchlist.json. Auto-onboards new symbols: fetches ~1100d price history + 100d foreign flow + initial RSI/MACD signals |
-| `remove_from_watchlist` | Remove symbol from watchlist.json |
+| `remove_from_watchlist` | Remove symbol from watchlist.json (cascades: also drops from `special_interest` if flagged) |
+| `add_to_special_interest` | Flag an existing watchlist symbol for the deep-dive dashboard section. Symbol must already be in the main watchlist (subset invariant). Soft cap at 5 entries with warning log |
+| `remove_from_special_interest` | Unflag a symbol from the deep-dive section. Does NOT remove from the main watchlist |
 | `trigger_eod_fetch` | Manually trigger EOD job (force=True bypasses trading day check) |
-| `get_scheduler_status` | Status of APScheduler jobs |
+| `get_scheduler_status` | Status of APScheduler jobs. Response's `watchlist` dict now includes a `special_interest` list (subset of `symbols`) |
 
 ### Sprint 3 — Analysis (5 tools confirmed from server.py)
 | Tool | Description |
@@ -351,10 +368,19 @@ Move dashboard math out of Claude prompts into local Python. Saves tokens; keeps
 | Tool | Description |
 |---|---|
 | `get_dashboard_bundle` | Per-symbol bundle: raw + derived score 0-100 + score_breakdown + alignment_detail + conflicts (13 rules) + validation_status + short_gate_tech_pass. Calls internal helpers directly (no JSON round-trip via analyze_symbol) |
-| `rank_watchlist` | Score full watchlist (calls bundle for each), sort by score desc, return top_k. Also surfaces cross-agent disagreement conflicts (rule 14) |
+| `rank_watchlist` | Score full watchlist (calls bundle for each), sort by score desc, return top_k. Also surfaces cross-agent disagreement conflicts (rule 14). Top-level response also includes the current `special_interest` list so the orchestrator can drive v2 Step 9.5 without a second tool call |
 | `select_news_for_dashboard` | Apply v2 Step 5 mechanical filters: Pass 1 recency (48h→72h→7d), Pass 2 source diversity (max 4/source), format published_at as DD/MM/YYYY HH:MM, attach matched_symbol via news regex |
-| `compute_trade_setup_metrics` | Validate trade setup levels + R:R + conviction adjustments (Pred/FF/Vol ±1) + position bracket (8-10→5, 6-7→3, 5→2) + SHORT gate. Claude picks levels; tool runs the math |
+| `compute_trade_setup_metrics` | Validate trade setup levels + R:R + conviction adjustments (Pred/FF/Vol ±1) + position bracket (8-10→5, 6-7→3, 5→2) + SHORT gate. Claude picks levels; tool runs the math. Optional param `allow_low_score=True` (used by Special Interest deep-dive) keeps setups with adjusted_score<5 as valid informational cards (position_pct=0, `low_score_override=true` flag, R:R and SHORT gates still enforced) |
 | `compute_score_only` | Score a hypothetical signal dict (no DB lookup). Backward-compat / what-if analysis |
+
+### Sprint 5b.5 — Dashboard Rendering + Special Interest Cache (3 tools)
+Data-layer split. Claude assembles only the 10 dashboard data constants (~5KB); the server injects them into `renderers/template.html` and writes both the HTML file and a JSON archive. Eliminates the v2/v4 pattern of emitting ~88KB HTML + a redundant code-block echo — saves ~23K output tokens per run. The 2 `*_special_interest_cache` tools power the 24h deep-dive cache used by prompts v3/v5.
+
+| Tool | Description |
+|---|---|
+| `render_dashboard` | Render the AIMTS dashboard HTML from a data dict. Required keys: SYMBOLS_DATA, OHLCV_DATA, SCHEDULER_STATUS, NEWS_DATA, NEWS_SENTIMENT, TECHNICAL_SUMMARY, COMBINED_INSIGHTS, TRADE_SETUPS, SPECIAL_INTEREST_DATA, DASHBOARD_DATE. See `renderers/SCHEMA.md`. Server handles ALL escaping via `json.dumps(ensure_ascii=False)` + `</` → `<\\/` — Claude does NOT manually escape. Writes both `.dashboards/aimts_dashboard_YYYYMMDD.html` + companion `.dashboards/json/<stem>.json`. Collision suffix `_v2`…`_v99`. Returns `{status, html_path, json_archive_path, bytes_written, errors, warnings}`. |
+| `get_special_interest_cache` | Read 24h-TTL file cache (`.cache/special_interest_<SYM>.json`) for deep-dive bundle. Cache hit → orchestrator skips API + WebSearch for this symbol. Returns `{hit, bundle?}`. |
+| `save_special_interest_cache` | Persist assembled deep-dive bundle `{fundamental, related_news}` to the 24h cache after API + WebSearch fallback completes. |
 
 ---
 
@@ -369,6 +395,23 @@ Other: TCX, QCG, NVL, PDR
 ```
 
 watchlist.json path: `C:\Users\Tung Manh Do\Desktop\ATG\Trading Task\Sprint 1\vnstock-mcp\watchlist.json`
+
+**Schema:**
+```json
+{
+  "symbols":          ["VCB", "FPT", ...],
+  "special_interest": ["FPT"],         // subset of `symbols`, powers deep-dive section
+  "source":           "VCI",
+  "updated_at":       "2026-04-20T..."
+}
+```
+
+**`special_interest` invariant (enforced by `modules/watchlist.py`):**
+- Must be a strict subset of `symbols` — `add_special_interest` rejects symbols not in the main watchlist.
+- `save_watchlist()` hard-raises `ValueError` on non-subset (programmer-error guard).
+- `load_watchlist()` soft-filters offenders from the returned dict with a WARN log and does NOT rewrite the file (self-healing; the user can see and fix a hand-edit typo).
+- `remove_symbol()` cascades: dropping a symbol from `symbols` also removes it from `special_interest` if present; the response then includes `cascaded_from_special_interest: true`.
+- Soft cap at 5 entries (warning log only, still allowed) to keep dashboard generation fast.
 
 ---
 
@@ -478,8 +521,17 @@ Config constraints:
 
 ## 10. CACHE ARCHITECTURE
 
-Two separate in-process RAM caches (both in `server.py` / `analyst.py`).
+Two in-process RAM caches (analyst + OHLCV) plus one on-disk 24h file cache for Special Interest deep-dive bundles.
 Note: Foreign flow and volume_confirm modules have **no RAM cache** — DB-only storage, data accessed infrequently.
+
+**Special Interest bundle cache (`modules/si_cache.py`, on-disk):**
+- Path: `.cache/special_interest_<SYMBOL>.json` (one file per flagged symbol)
+- TTL: 24 hours (configurable per read via `max_age_hours`)
+- Contents: `{fundamental: {industry, market_cap_bn_vnd, business_summary, recent_quarters[], source_notes[]}, related_news: [...]}`
+- Use case: dashboard-prompt Step 9.5 / orchestrator Section 6.8 write the assembled API + WebSearch bundle here after it first builds. Next-day dashboard run gets a cache hit → skips both API and WebSearch for that symbol
+- MCP surface: `get_special_interest_cache(symbol, max_age_hours=24)` → `{hit, bundle?}`, `save_special_interest_cache(symbol, bundle_json)`
+- Corruption/missing-timestamp handling: log WARN + return None (caller falls through to fresh assembly)
+- Manual clear: `modules.si_cache.clear_cache(symbol=None)` deletes one or all files
 
 **Analyst cache (`_price_cache` in `analyst.py`):**
 - Activates only during the ~few minutes the EOD job runs at 15:00
@@ -572,9 +624,10 @@ Insights().screener()
 | S6a | Track foreign flow | ✅ Done | — | modules/foreign_flow.py, 006_foreign_flow.sql, 2 MCP tools, scoring rebalance (5-component), gap-fill + symbol onboarding, 46+15 tests |
 | S6b | Volume confirmation | ✅ Done | — | modules/volume_confirm.py, 007_volume_signals.sql, 2 MCP tools (24→26), scoring rebalance (Pred 30→20, +Volume 10), 4-way alignment, 55 tests |
 | S7  | Calculation offload | ✅ Done | — | 6 new modules (scoring/conflicts/validation/cleaning/orchestration/news_filter), 5 new MCP tools (26→31), prompts v2/v4 strip ~290 lines of inline formula, 80+29+50+26 tests |
+| S5b.5 | Data-layer split | ✅ Done | — | `renderers/` package (template.html + render_html.py + SCHEMA.md), `render_dashboard` MCP tool (35→36), prompts v3/v5 (v2/v4 kept as fallback), 46 new tests, saves ~23K output tokens per dashboard run |
 | S6c | Make it complete | 📋 Planned | — | Intraday data, FX rates, macro indicators, full README |
 
-**Total tests:** 586 across 18 test files (30+15+15+26+38+16+31+42+12+28+32+46+15+55+80+29+50+26)
+**Total tests:** 637 `def test_` functions across 22 test files (pytest runnable count may be higher due to `@pytest.mark.parametrize`). Sprint 5b.5 added 4 files: test_renderer (37), test_si_cache (11), test_watchlist (15), test_setup_metrics_allow_low (8).
 
 ### Sprint 3 key technical decisions:
 - RSI(14) and MACD(12,26,9) implemented in pure pandas (not vnstock_ta directly) for reliability
@@ -671,7 +724,21 @@ Insights().screener()
 - v2 dashboard prompt Steps 3, 5, 9 stripped: ~225 lines of formula/example replaced with ~40 lines of tool-call instructions
 - v4 orchestrator prompt Sections 3, 4 (CHECK 2/3/5), 5, 6.1, 6.3, 6.7 stripped: ~290 lines of inline math removed
 - `compute_trade_setup_metrics` enforces ENTRY/SL sign per direction (LONG: sl<entry<tp1, SHORT: tp1<entry<sl), R:R ≥ 1.2, SHORT gate, position bracket — returns `valid: false` with `error_msg` on any violation
-- Tests: 80 (scoring) + 29 (conflicts) + 50 (validation+cleaning+orchestration) + 26 (news filter) = 185 new → 401 → 586 total
+- Tests: 80 (scoring) + 29 (conflicts) + 50 (validation+cleaning+orchestration) + 26 (news filter) = 185 new → 586 total at Sprint 7 close. Counts above reflect the state at that time; after Sprint 5b.5 consolidation + parametrize refactor, current `def test_` functions are scoring 51 / conflicts 23 / validation_cleaning 44 / news_filter 26. See §4 for current per-file numbers.
+
+### Sprint 5b.5 key technical decisions:
+- Split the dashboard into `renderers/template.html` (878 lines, fixed — all CSS + render functions + enum lookup dicts + Chart.js configs) and 10 dynamic data constants Claude emits as a dict. Saves ~23K output tokens per dashboard run (~82% reduction).
+- Placeholder convention `/*<<KEY>>*/` — a JS block comment containing angle brackets. Inert in script blocks after substitution, doesn't occur in realistic user data, distinct from v2's `/* fill in */` marker.
+- Zero new dependencies — used plain `str.replace()` + `json.dumps(ensure_ascii=False)` instead of Jinja2. Works with Python stdlib only.
+- New MCP tool `render_dashboard(data, output_path)` in `server.py`. Thin wrapper over `renderers.render_html.render()` (imported as `_render_dashboard_impl`). The pure-function module is testable in isolation without an MCP transport.
+- Template was extracted from known-good `.dashboards/aimts_dashboard_20260420.html` via `renderers/_build_template.py` — the utility stays in the package so a future maintainer can rebuild cleanly if the template drifts. Guard test `test_template_built_from_known_good` enforces byte-match.
+- User-data containing literal `/*<<` trips a post-injection sanity `AssertionError` — protective behavior (Claude prose wouldn't organically produce `/*<<` sequences, so this catches accidental placeholder leakage).
+- `</` in prose is belt-and-suspenders escaped to `<\\/` inside the JSON string after `json.dumps` — prevents `</script>` from user prose accidentally closing the embedding `<script>` block.
+- `inject_data()` uses `str.replace(..., count=1)` so each placeholder is replaced exactly once — defends against the edge case where prior keys' user data happens to contain a lookalike of a later key's placeholder.
+- Filename collision policy lifted verbatim from v4 Section 7.3: `_v2`, `_v3`, ..., `_v99`. Beyond that a `ValueError` is raised (clean `.dashboards/` manually).
+- Companion JSON archive at `.dashboards/json/<same-stem>.json` is written alongside every HTML — lets us rebuild a past dashboard's HTML at any time without re-running Claude (cheap migration path when we change the template later).
+- Prompts v3/v5 are new files; v2/v4 are preserved on disk as fallback. Rollback = one-line reference swap in the orchestrator.
+- Tests: 37 `def test_` in `tests/test_renderer.py` (2 load_template + 14 validate_data incl. 10 parametrized missing-key + 7 inject_data + 4 resolve_output_path + 4 render end-to-end + 6 MCP tool integration + 4 byte-identity UI preservation) + 11 in `test_si_cache.py` + 15 in `test_watchlist.py` + 8 in `test_setup_metrics_allow_low.py` = 71 new. Total now 637 `def test_` across 22 files. All pass.
 
 ### Dashboard milestone completed:
 - `prompts/dashboard_prompt.md` — system prompt for HTML dashboard + Trade Setups section (Senior Trader persona, entry/SL/TP/R:R)
@@ -821,6 +888,9 @@ Before delivering any code, verify:
 - [ ] Telegram bot token and chat ID loaded from `.env` only (never hardcoded)
 - [ ] Volume signals validated end-to-end: compute_volume_signals returns 5-enum label, volume_signals table populated, dashboard shows 18 columns
 - [ ] Sprint 7 prompts (`aimts_dashboard_prompt_v2.md`, `aimts_orchestrator_v4.md`) call new MCP tools (`get_dashboard_bundle`, `rank_watchlist`, `select_news_for_dashboard`, `compute_trade_setup_metrics`) — they MUST NOT contain inline scoring formulas, conviction adjustment tables, conflict matrices, or news 2-pass logic. Single source of truth: `modules/scoring.py`, `conflicts.py`, `cleaning.py`, `news_filter.py`
+- [ ] `special_interest` subset invariant preserved everywhere: any new code that reads watchlist via `get_symbols()` does NOT need explicit awareness; code that calls `add_special_interest` must require the symbol is already in `symbols`; `load_watchlist` never rewrites the file on soft-filter; `save_watchlist` rejects non-subset writes
+- [ ] Sprint 5b.5 renderer preserved: `render_dashboard` output is byte-identical to `.dashboards/aimts_dashboard_20260420.html` for the static portions when fed the equivalent data dict. Guard test `test_template_built_from_known_good` in `tests/test_renderer.py` MUST pass; if it fails, `renderers/template.html` or the known-good source has drifted — rebuild via `python renderers/_build_template.py .dashboards/aimts_dashboard_20260420.html`.
+- [ ] Sprint 5b.5 prompts (`aimts_dashboard_prompt_v3.md` Step 10, `aimts_orchestrator_v5.md` Section 7) call `render_dashboard(data, output_path)` — they MUST NOT include an inline `<!DOCTYPE html>...</html>` template, MUST NOT instruct Claude to manually escape `\"`/`\\`/`\u201c`/backticks, and MUST NOT emit a `` ```html ``` `` code block. Single source of truth: `renderers/template.html` and `renderers/render_html.py`.
 
 ---
 
@@ -859,3 +929,7 @@ Before delivering any code, verify:
 | vnstock_data v3.0.1 empty-data crash | VCI Trading explorer calls `.columns.str.replace()` on empty DataFrame with integer RangeIndex → `AttributeError` (wrapped in `RetryError`) | Defensive catch in `fetcher.py::fetch_foreign_trade()` returns empty DataFrame |
 | Local import monkeypatch fails | `from X import Y` inside function body resolves at call time → `@patch("usage_module.Y")` fails | Patch at source: `@patch("X.Y")` not `@patch("usage_module.Y")` |
 | MCP server logs frozen after startup | `sys.stderr.reconfigure(encoding='utf-8')` without `write_through=True` switches stderr to buffered TextIOWrapper; 8KB buffer never refills from sparse `logger.info()` calls during MCP tool execution | Pass `line_buffering=True, write_through=True` to both `reconfigure()` calls in server.py + scheduler.py; add `RotatingFileHandler` -> `logs/mcp-server.log` as backup capture (mirror scheduler.py pattern) |
+| `special_interest` contains symbol not in main watchlist | Hand-edit to `watchlist.json` left a stale entry, or previous main-watchlist removal didn't cascade (legacy file written before Sprint 7+) | `load_watchlist()` soft-filters + WARNs; `save_watchlist()` hard-raises ValueError on next write. Fix via MCP: call `remove_from_special_interest(symbol)` once to sync. Call `add_to_special_interest` only AFTER `add_to_watchlist` |
+| Low-score trade setup rejected by `compute_trade_setup_metrics` when generating Special Interest section | Default `allow_low_score=False` preserves the main Trade Setups behavior (score<5 → valid=False) | Orchestrator Section 6.8 / dashboard Step 9.5 must pass `allow_low_score=True`. R:R and SHORT gates still enforced — genuine bad setups still fail |
+| Stale Special Interest data surfaced when API/web updates | 24h TTL cache at `.cache/special_interest_<SYM>.json` holds the bundle — caller doesn't re-hit API or WebSearch until expiry | Manual refresh: delete the file or call `modules.si_cache.clear_cache("<SYM>")`. For emergency refresh of all symbols: `si_cache.clear_cache()`. Next dashboard run rebuilds from API + WebSearch |
+| Dashboard signals table looks cluttered with "Trung tính" chips | renderTable emits `<span class="sig-muted">—</span>` for NEUTRAL / null labels (RSI, MACD, FF, Vol, Pred). Distinct from `N/A` chip (which still shows italic "N/A" for pred service offline). Row dimmed via `.row-all-neutral` class when every signal is neutral | Legend block below the table documents the `—` convention. If you extend the signals schema with new columns, either emit via `chipOrMuted()` helper or add an explicit fallback to the em dash |

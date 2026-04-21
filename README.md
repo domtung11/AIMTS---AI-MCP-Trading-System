@@ -5,7 +5,7 @@
 **Project:** AI MCP Trading System | **Owner:** ATG
 **Developer:** Tùng (Do Manh Tung) | **CEO / Stakeholder:** Vũ Quang Thụy (ATG)
 **Repository:** https://github.com/domtung11/vnstock-mcp (Private)
-**Current version:** v0.8.0-dev (Sprint 7 — Calculation Offload) | **Status:** Active development
+**Current version:** v0.8.5-dev (Sprint 5b.5 — Data-Layer Split) | **Status:** Active development
 
 ---
 
@@ -122,6 +122,7 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 | S6a | Track foreign flow | Foreign flow module + gap-fill + symbol onboarding + 2 MCP tools | ✅ Complete |
 | S6b | Volume confirmation | Volume confirmation module + 2 MCP tools + scoring rebalance + 4-way alignment | ✅ Complete |
 | S7 | Calculation offload | Move dashboard math (scoring, conflicts, news 2-pass, R:R, conviction, validation) into Python modules + 5 new MCP tools | ✅ Complete |
+| S5b.5 | Data-layer split | `renderers/` package + `render_dashboard` + `si_cache` + prompts v3/v5 (saves ~23K output tokens per dashboard run) | ✅ Complete |
 | S6c | Make it complete | Intraday data, FX rates, macro indicators | 📋 Planned |
 
 ---
@@ -149,7 +150,7 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 ```
 vnstock-mcp/
 │
-├── server.py                  # FastMCP server — 31 MCP tools, STDIO transport
+├── server.py                  # FastMCP server — 36 MCP tools, STDIO transport
 │                              # Hosts OHLCV RAM cache (TTL: OHLCV_CACHE_TTL_MINUTES)
 │
 ├── scheduler.py               # Standalone APScheduler process — 6 scheduled jobs:
@@ -174,13 +175,22 @@ vnstock-mcp/
 ├── .env                       # ⚠️ NOT committed — contains real secrets
 │
 ├── prompts/
-│   ├── aimts_dashboard_prompt_v2.md  # Enhanced dashboard prompt v2 — improved execution fidelity
-│   ├── aimts_orchestrator_v4.md      # Multi-agent orchestrator for parallel dashboard generation
+│   ├── aimts_dashboard_prompt_v3.md  # ACTIVE — Sprint 5b.5, calls render_dashboard MCP tool (no inline HTML)
+│   ├── aimts_orchestrator_v5.md      # ACTIVE — Sprint 5b.5, section 7 calls render_dashboard, no HTML echo
+│   ├── aimts_dashboard_prompt_v2.md  # Fallback — v2 emits inline HTML code block (pre-Sprint 5b.5)
+│   ├── aimts_orchestrator_v4.md      # Fallback — v4 emits inline HTML + code-block echo
 │   ├── manual_prompts.md             # Manual prompt templates for daily analysis
 │   └── archive/                      # Older prompt versions for reference
 │       ├── dashboard_prompt.md
 │       ├── dashboard_generation_with_subAgent_verification_prompt.md
 │       └── aimts_orchestrator_v3.md
+│
+├── renderers/                        # Sprint 5b.5 — dashboard template + pure-Python renderer
+│   ├── __init__.py
+│   ├── template.html                 # Fixed HTML template (878 lines) with 10 /*<<KEY>>*/ placeholders
+│   ├── render_html.py                # load_template / validate_data / inject_data / render
+│   ├── SCHEMA.md                     # Per-field reference for the 10 required data keys
+│   └── _build_template.py            # Utility to rebuild template.html from a known-good dashboard
 │
 ├── docs/
 │   ├── aimts_overview_for_non-technical-audience.md  # Business overview for CEO/stakeholders
@@ -265,7 +275,11 @@ vnstock-mcp/
 │   ├── orchestration.py       # Sprint 7 — Section 1.3 batch allocation + CHECK 1 merge
 │   │                          # allocate_batches(), merge_agent_outputs()
 │   │
-│   └── news_filter.py         # Sprint 7 — v2 Step 5 mechanical filters (recency 48h→72h→7d, source diversity ≤4)
+│   ├── news_filter.py         # Sprint 7 — v2 Step 5 mechanical filters (recency 48h→72h→7d, source diversity ≤4)
+│   │
+│   └── si_cache.py            # Sprint 5b.5 — 24h TTL file cache for Special Interest deep-dive bundles
+│                              # read_cache(), write_cache(), clear_cache()
+│                              # Path: .cache/special_interest_<SYMBOL>.json
 │
 └── tests/
     ├── test_sprint1.py        # Core MCP tools (Sprint 1)
@@ -279,13 +293,17 @@ vnstock-mcp/
     ├── test_signal_fix.py     # force/persist params in compute_signals() (bug fix coverage)
     ├── test_sprint4_telegram.py # Telegram alerter, config validation, message truncation (28 tests)
     ├── test_sprint5_prediction.py # TimesFM predictor, MCP tools, config, DB storage (32 tests)
-    ├── test_foreign_flow.py   # Foreign flow signals, enhanced metrics, MCP tools, EOD (46 tests)
-    ├── test_gap_fill.py       # Gap detection, fill, symbol onboarding (15 tests)
+    ├── test_foreign_flow.py   # Foreign flow signals, enhanced metrics, MCP tools, EOD (61 tests)
+    ├── test_gap_fill.py       # Gap detection, fill, symbol onboarding (21 tests)
     ├── test_volume_confirm.py # Volume signal labels, streak, ratios, cache, batch + EOD, MCP tools, config (55 tests)
-    ├── test_scoring.py        # Sprint 7 — composite score, R:R, alignment, conviction, SHORT gate, v4 worked examples (80 tests)
-    ├── test_conflicts.py      # Sprint 7 — 13 per-symbol + cross-agent + multi-rule fixtures (29 tests)
-    ├── test_validation_cleaning.py # Sprint 7 — enum/numeric validators + clean + consensus + batch alloc + merge (50 tests)
-    └── test_news_filter.py    # Sprint 7 — recency expansion + source cap + format + matched_symbol (26 tests)
+    ├── test_scoring.py        # Sprint 7 — composite score, R:R, alignment, conviction, SHORT gate, v4 worked examples (51 tests, parametrized)
+    ├── test_conflicts.py      # Sprint 7 — 13 per-symbol + cross-agent + multi-rule fixtures (23 tests, parametrized)
+    ├── test_validation_cleaning.py # Sprint 7 — enum/numeric validators + clean + consensus + batch alloc + merge (44 tests)
+    ├── test_news_filter.py    # Sprint 7 — recency expansion + source cap + format + matched_symbol (26 tests)
+    ├── test_setup_metrics_allow_low.py # Sprint 7 — allow_low_score=True for Special Interest deep-dive (8 tests)
+    ├── test_watchlist.py      # special_interest subset invariant + cascade drop on remove (15 tests)
+    ├── test_si_cache.py       # Sprint 5b.5 — 24h TTL file cache read/write/clear (11 tests)
+    └── test_renderer.py       # Sprint 5b.5 — template injection + validation + byte-identity + MCP integration (37 tests)
 ```
 
 **Key design principle:** `eod_job.py` is the single source of truth for EOD fetch logic. Both `scheduler.py` (automated 15:00 job) and the `trigger_eod_fetch` MCP tool (manual trigger) call `run_eod_job()` — no duplicated logic. Similarly, `news.py`'s `run_news_crawl()` is the single source of truth for news crawling.
@@ -301,7 +319,7 @@ vnstock-mcp/
 
 ## 6. MCP Tools Reference
 
-All 31 tools are accessible from Claude Desktop after server setup.
+All 36 tools are accessible from Claude Desktop after server setup.
 
 ### Sprint 1 — Core Data Tools (7 tools)
 
@@ -315,14 +333,16 @@ All 31 tools are accessible from Claude Desktop after server setup.
 | `get_cache_status(symbol)` | Check existing price_history data freshness for a symbol |
 | `query_db(sql)` | Read-only SELECT query against PostgreSQL (SELECT only, max 1000 rows) |
 
-### Sprint 2 — Automation Tools (4 tools)
+### Sprint 2 — Automation Tools (6 tools)
 
 | Tool | Description |
 |------|-------------|
 | `add_to_watchlist(symbol)` | Add a symbol to `watchlist.json`. Auto-onboards new symbols: fetches ~1100d price + 100d foreign flow + ~100d volume signals + initial signals |
-| `remove_from_watchlist(symbol)` | Remove a symbol from `watchlist.json` |
+| `remove_from_watchlist(symbol)` | Remove a symbol from `watchlist.json`. Cascades: also drops from `special_interest` if flagged (response includes `cascaded_from_special_interest: true`) |
+| `add_to_special_interest(symbol)` | Flag an existing watchlist symbol for the deep-dive dashboard section. Symbol must already be in main `symbols` (subset invariant). Soft cap at 5 entries with warning log |
+| `remove_from_special_interest(symbol)` | Unflag a symbol from the deep-dive section. Does NOT remove from main watchlist |
 | `trigger_eod_fetch(force)` | Manually trigger EOD fetch + signal computation for all watchlist symbols. `force=True` overrides trading calendar check |
-| `get_scheduler_status(limit)` | Returns watchlist, last N scheduler runs, and upcoming public holidays (next 30 days) |
+| `get_scheduler_status(limit)` | Returns watchlist (including `special_interest` subset), last N scheduler runs, and upcoming public holidays (next 30 days) |
 
 ### Sprint 3 — Analysis & Cache Tools (5 tools)
 
@@ -378,8 +398,18 @@ Move dashboard math out of Claude prompts into local Python. Saves tokens; keeps
 | `get_dashboard_bundle(symbol)` | Per-symbol bundle: raw + derived score 0-100 + score_breakdown + alignment_detail + conflicts (13 rules) + validation_status + short_gate_tech_pass. Calls internal helpers directly (no JSON round-trip via `analyze_symbol`). |
 | `rank_watchlist(symbols, top_k)` | Score full watchlist (calls bundle for each), sort by score desc, return top_k. Surfaces cross-agent disagreement conflicts (rule 14). |
 | `select_news_for_dashboard(limit)` | Apply v2 Step 5 mechanical filters: Pass 1 recency (48h→72h→7d), Pass 2 source diversity (max 4/source), format `published_at` as DD/MM/YYYY HH:MM, attach `matched_symbol`. |
-| `compute_trade_setup_metrics(symbol, direction, entry, sl, tp1, tp2, base_conviction, ...)` | Validate trade setup levels + R:R + conviction adjustments (Pred/FF/Vol ±1) + position bracket (8-10→5%, 6-7→3%, 5→2%) + SHORT gate. Claude picks levels; tool runs the math. |
+| `compute_trade_setup_metrics(symbol, direction, entry, sl, tp1, tp2, base_conviction, allow_low_score=False, ...)` | Validate trade setup levels + R:R + conviction adjustments (Pred/FF/Vol ±1) + position bracket (8-10→5%, 6-7→3%, 5→2%) + SHORT gate. Claude picks levels; tool runs the math. `allow_low_score=True` (Special Interest deep-dive) keeps setups with adjusted_score<5 as valid informational cards (position_pct=0, R:R + SHORT gates still enforced). |
 | `compute_score_only(signal_data)` | Score a hypothetical signal dict (no DB lookup). Backward-compat / what-if analysis. |
+
+### Sprint 5b.5 — Dashboard Rendering + Special Interest Cache (3 tools)
+
+Data-layer split. Claude assembles only the 10 dashboard data constants (~5KB); the server injects them into `renderers/template.html` and writes both the HTML file and a companion JSON archive. Saves ~23K output tokens per dashboard run vs v2/v4 (which emitted ~88KB inline HTML). The 2 `*_special_interest_cache` tools power the 24h deep-dive cache used by prompts v3/v5.
+
+| Tool | Description |
+|------|-------------|
+| `render_dashboard(data, output_path="")` | Render the AIMTS dashboard HTML from a data dict. Required keys: `SYMBOLS_DATA`, `OHLCV_DATA`, `SCHEDULER_STATUS`, `NEWS_DATA`, `NEWS_SENTIMENT`, `TECHNICAL_SUMMARY`, `COMBINED_INSIGHTS`, `TRADE_SETUPS`, `SPECIAL_INTEREST_DATA`, `DASHBOARD_DATE`. Server handles ALL escaping (`json.dumps(ensure_ascii=False)` + `</` → `<\/`). Writes HTML + companion JSON archive at `.dashboards/json/<stem>.json`. Collision suffix `_v2`…`_v99`. Returns `{status, html_path, json_archive_path, bytes_written, errors, warnings}`. |
+| `get_special_interest_cache(symbol, max_age_hours=24)` | Read 24h-TTL file cache (`.cache/special_interest_<SYM>.json`) for deep-dive bundle. Cache hit → orchestrator skips API + WebSearch for this symbol. Returns `{hit, bundle?}`. |
+| `save_special_interest_cache(symbol, bundle_json)` | Persist assembled deep-dive bundle `{fundamental, related_news}` to the 24h cache after API + WebSearch fallback completes. |
 
 ---
 
@@ -840,7 +870,8 @@ Run with coverage report:
 & "C:\Users\<YourUsername>\.venv\Scripts\python.exe" -m pytest tests/ --cov=. --cov-report=term-missing
 ```
 
-**Current test status:** 586 tests across 18 test files | Coverage: >80%
+**Current test status:** 637 tests (`def test_` count) across 22 test files | Coverage: >80%
+*(pytest runnable count may be higher due to `@pytest.mark.parametrize` expansions.)*
 
 | Test file | Coverage area |
 |-----------|---------------|
@@ -855,13 +886,17 @@ Run with coverage report:
 | `test_signal_fix.py` | force/persist params, stale signal overwrite, EOD integration (12 tests) |
 | `test_sprint4_telegram.py` | Telegram alerter: send_telegram tool, config checks, truncation, error handling (28 tests) |
 | `test_sprint5_prediction.py` | TimesFM predictor: predict_symbol, get_predictions, config, DB storage, graceful degradation (32 tests) |
-| `test_foreign_flow.py` | Foreign flow signals, enhanced metrics, MCP tools, EOD integration (46 tests) |
-| `test_gap_fill.py` | Gap detection, fill, symbol onboarding (15 tests) |
+| `test_foreign_flow.py` | Foreign flow signals, enhanced metrics, MCP tools, EOD integration (61 tests) |
+| `test_gap_fill.py` | Gap detection, fill, symbol onboarding (21 tests) |
 | `test_volume_confirm.py` | Volume signal labels, streak, ratio computation, cache, batch + EOD, MCP tools, config, helpers (55 tests) |
-| `test_scoring.py` | Composite score, R:R, 4-way alignment, conviction adjustments, SHORT gate, v4 Section 3 worked examples pinned (80 tests) |
-| `test_conflicts.py` | 13 per-symbol CHECK 5 rule fixtures + cross-agent rule 14 + multi-rule (29 tests) |
-| `test_validation_cleaning.py` | Enum + numeric validators, clamp/null/truncate, recompute pred_target, date consensus tie-breaker, batch alloc, merge dedup (50 tests) |
+| `test_scoring.py` | Composite score, R:R, 4-way alignment, conviction adjustments, SHORT gate, v4 Section 3 worked examples pinned (51 tests, parametrized) |
+| `test_conflicts.py` | 13 per-symbol CHECK 5 rule fixtures + cross-agent rule 14 + multi-rule (23 tests, parametrized) |
+| `test_validation_cleaning.py` | Enum + numeric validators, clamp/null/truncate, recompute pred_target, date consensus tie-breaker, batch alloc, merge dedup (44 tests) |
 | `test_news_filter.py` | Recency 48h→72h→7d expansion (frozen NOW), source cap 4, ISO→DD/MM/YYYY HH:MM, matched_symbol attach (26 tests) |
+| `test_setup_metrics_allow_low.py` | Sprint 7 — `allow_low_score=True` path for Special Interest deep-dive (8 tests) |
+| `test_watchlist.py` | `special_interest` subset invariant + cascade drop on `remove_from_watchlist` (15 tests) |
+| `test_si_cache.py` | Sprint 5b.5 — 24h TTL file cache read/write/clear + corruption handling (11 tests) |
+| `test_renderer.py` | Sprint 5b.5 — template injection + validation + byte-identity UI preservation + MCP tool integration (37 tests) |
 
 **Monkeypatching rule:** Always patch at the module where the name is **used**, not where it is defined. This is the most common source of test failures on this project.
 
@@ -960,8 +995,9 @@ remove: remove: deprecated TCBS screener call
 | `v0.6.0` | Sprint 6a — Foreign flow + gap-fill + onboarding | ✅ Complete (ready to tag) |
 | `v0.7.0` | Sprint 6b — Volume confirmation + scoring rebalance | ✅ Complete (ready to tag) |
 | `v0.8.0` | Sprint 7 — Calculation offload (5 new tools, 6 new modules, 185 new tests) | ✅ Complete (ready to tag) |
+| `v0.8.5` | Sprint 5b.5 — Data-layer split (`renderers/` package + `render_dashboard` + `si_cache` + prompts v3/v5, saves ~23K output tokens/dashboard, 3 new MCP tools) | ✅ Complete (ready to tag) |
 | `v1.0.0` | Sprint 6c — Full product | 📋 Planned |
 
 ---
 
-*Last updated: 2026-04-18 | v0.8.0-dev — Sprint 7 done, 586 tests, 31 MCP tools*
+*Last updated: 2026-04-21 | v0.8.5-dev — Sprint 5b.5 done, 637 tests, 36 MCP tools*
