@@ -257,6 +257,147 @@ class TestFillGaps:
 
 
 # ---------------------------------------------------------------------------
+# Foreign flow gap-fill tests (Sprint 6a.1 — fix for VCI publish-delay bug)
+# ---------------------------------------------------------------------------
+
+class TestDetectFfGaps:
+    """Tests for modules/eod_job.py _detect_ff_gaps (foreign flow gap detection)."""
+
+    @patch("modules.holiday.get_trading_days")
+    def test_finds_missing_ff_dates(self, mock_td, monkeypatch):
+        """Symbol missing some ff rows -> returns the missing dates only."""
+        monkeypatch.setenv("VNSTOCK_API_KEY", "test")
+        monkeypatch.setenv("POSTGRES_PASSWORD", "test")
+
+        d1 = date(2026, 4, 14)
+        d2 = date(2026, 4, 15)
+        d3 = date(2026, 4, 16)
+        mock_td.return_value = [d1, d2, d3]
+
+        # DB has only d1 for VCB
+        mock_cur = MagicMock()
+        mock_cur.fetchall.return_value = [{"symbol": "VCB", "flow_date": d1}]
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+
+        with patch("modules.eod_job.date") as mock_date, \
+             patch("modules.auth.get_db_connection") as mock_get:
+            mock_date.today.return_value = date(2026, 4, 17)
+            mock_date.side_effect = lambda *a, **kw: date(*a, **kw)
+            mock_get.return_value.__enter__.return_value = mock_conn
+            from modules.eod_job import _detect_ff_gaps
+            gaps = _detect_ff_gaps(["VCB"])
+
+        assert "VCB" in gaps
+        assert d2 in gaps["VCB"]
+        assert d3 in gaps["VCB"]
+        assert d1 not in gaps["VCB"]
+
+    @patch("modules.holiday.get_trading_days")
+    def test_no_ff_gaps(self, mock_td, monkeypatch):
+        """All trading days present in DB -> empty dict."""
+        monkeypatch.setenv("VNSTOCK_API_KEY", "test")
+        monkeypatch.setenv("POSTGRES_PASSWORD", "test")
+
+        d1 = date(2026, 4, 14)
+        d2 = date(2026, 4, 15)
+        mock_td.return_value = [d1, d2]
+
+        mock_cur = MagicMock()
+        mock_cur.fetchall.return_value = [
+            {"symbol": "VCB", "flow_date": d1},
+            {"symbol": "VCB", "flow_date": d2},
+        ]
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+
+        with patch("modules.eod_job.date") as mock_date, \
+             patch("modules.auth.get_db_connection") as mock_get:
+            mock_date.today.return_value = date(2026, 4, 16)
+            mock_date.side_effect = lambda *a, **kw: date(*a, **kw)
+            mock_get.return_value.__enter__.return_value = mock_conn
+            from modules.eod_job import _detect_ff_gaps
+            gaps = _detect_ff_gaps(["VCB"])
+
+        assert gaps == {}
+
+    @patch("modules.holiday.get_trading_days")
+    def test_db_failure_returns_empty(self, mock_td, monkeypatch):
+        """If the DB query blows up, return {} and don't crash the caller."""
+        monkeypatch.setenv("VNSTOCK_API_KEY", "test")
+        monkeypatch.setenv("POSTGRES_PASSWORD", "test")
+        mock_td.return_value = [date(2026, 4, 15)]
+        with patch("modules.eod_job.date") as mock_date, \
+             patch("modules.auth.get_db_connection", side_effect=Exception("DB down")):
+            mock_date.today.return_value = date(2026, 4, 16)
+            mock_date.side_effect = lambda *a, **kw: date(*a, **kw)
+            from modules.eod_job import _detect_ff_gaps
+            gaps = _detect_ff_gaps(["VCB"])
+        assert gaps == {}
+
+
+class TestFillFfGaps:
+    """Tests for modules/eod_job.py _fill_ff_gaps (foreign flow backfill)."""
+
+    @patch("modules.foreign_flow.compute_flow_signals")
+    @patch("modules.foreign_flow.fetch_and_store")
+    def test_fills_missing_dates(self, mock_store, mock_sig, monkeypatch):
+        """Calls fetch_and_store on min..max range and recomputes signals."""
+        monkeypatch.setenv("VNSTOCK_API_KEY", "test")
+        monkeypatch.setenv("POSTGRES_PASSWORD", "test")
+
+        mock_store.return_value = {"symbol": "VCB", "rows_saved": 2, "status": "ok"}
+        mock_sig.return_value = {"signal_label": "INFLOW", "streak_days": 1}
+
+        from modules.eod_job import _fill_ff_gaps
+        gaps = {"VCB": [date(2026, 4, 16), date(2026, 4, 17)]}
+        result = _fill_ff_gaps(gaps, "VCI")
+
+        mock_store.assert_called_once_with("VCB", "2026-04-16", "2026-04-17", "VCI")
+        # compute_flow_signals called once per missing date
+        assert mock_sig.call_count == 2
+        assert result["filled"] == 1
+        assert result["failed"] == 0
+        assert result["details"][0]["status"] == "ok"
+        assert result["details"][0]["rows"] == 2
+
+    @patch("modules.foreign_flow.compute_flow_signals")
+    @patch("modules.foreign_flow.fetch_and_store")
+    def test_api_still_empty_not_counted_as_failure(self, mock_store, mock_sig, monkeypatch):
+        """API returns no_data -> don't recompute, status recorded, not counted
+        as failure (upstream may publish later)."""
+        monkeypatch.setenv("VNSTOCK_API_KEY", "test")
+        monkeypatch.setenv("POSTGRES_PASSWORD", "test")
+
+        mock_store.return_value = {"symbol": "VCB", "rows_saved": 0, "status": "no_data"}
+
+        from modules.eod_job import _fill_ff_gaps
+        gaps = {"VCB": [date(2026, 4, 20)]}
+        result = _fill_ff_gaps(gaps, "VCI")
+
+        mock_sig.assert_not_called()
+        assert result["filled"] == 0
+        assert result["failed"] == 0
+        assert result["details"][0]["status"] == "no_data"
+
+    @patch("modules.foreign_flow.fetch_and_store", side_effect=Exception("DB crash"))
+    def test_exception_logged_and_counted(self, mock_store, monkeypatch):
+        """Exception from fetch_and_store -> failed count + detail captured,
+        no crash propagated."""
+        monkeypatch.setenv("VNSTOCK_API_KEY", "test")
+        monkeypatch.setenv("POSTGRES_PASSWORD", "test")
+
+        from modules.eod_job import _fill_ff_gaps
+        gaps = {"VCB": [date(2026, 4, 16)]}
+        result = _fill_ff_gaps(gaps, "VCI")
+
+        assert result["filled"] == 0
+        assert result["failed"] == 1
+        assert result["details"][0]["status"] == "error"
+        assert "DB crash" in result["details"][0]["error"]
+
+
+# ---------------------------------------------------------------------------
 # Onboarding tests
 # ---------------------------------------------------------------------------
 

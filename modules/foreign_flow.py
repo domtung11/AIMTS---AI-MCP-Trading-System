@@ -122,7 +122,10 @@ def compute_flow_signals(
         persist:     If True, write derived fields to DB (False = on-the-fly)
 
     Returns:
-        Dict with signal_label, streak_days, enhanced metrics, from_cache flag.
+        Dict with signal_label, streak_days, enhanced metrics, from_cache and
+        stale flags. `stale=True` means the latest available row in DB is older
+        than `target_date` (API had no data for target yet), so the signal is
+        computed from a previous trading day and should be treated with caution.
     """
     sym = symbol.upper()
     target = target_date or date.today()
@@ -149,6 +152,7 @@ def compute_flow_signals(
             "foreign_pct": None,
             "relative_mag": None,
             "from_cache": False,
+            "stale": True,
         }
 
     # Find today's row (or most recent)
@@ -159,6 +163,7 @@ def compute_flow_signals(
             break
     if today_row is None:
         today_row = rows[0]  # most recent available
+    stale = today_row["flow_date"] != target
 
     net_vol = today_row.get("net_volume") or 0
 
@@ -204,11 +209,31 @@ def compute_flow_signals(
         "foreign_pct": foreign_pct,
         "relative_mag": relative_mag,
         "from_cache": False,
+        "stale": stale,
     }
+
+
+def _most_recent_trading_day(today: Optional[date] = None) -> date:
+    """Most recent trading day on or before `today` (walks back past weekends
+    and Vietnamese holidays)."""
+    from modules.holiday import is_trading_day
+
+    check = today or date.today()
+    for _ in range(15):  # max 2 weeks lookback is enough for Tet etc.
+        is_td, _ = is_trading_day(check)
+        if is_td:
+            return check
+        check = check - timedelta(days=1)
+    return check
 
 
 def get_latest_flow(symbol: str, days: int = 30) -> list[dict]:
     """Read recent foreign flow rows from DB.
+
+    Each returned row has a `stale` field: True when the row's flow_date is
+    older than the most recent trading day. `rows[0]['stale'] == True` signals
+    that today's foreign flow has not been ingested yet (API publish delay or
+    fetch failure) and the caller is looking at yesterday's (or older) data.
 
     Args:
         symbol: Stock ticker
@@ -234,7 +259,13 @@ def get_latest_flow(symbol: str, days: int = 30) -> list[dict]:
             with conn.cursor() as cur:
                 cur.execute(sql, (symbol.upper(), days))
                 rows = cur.fetchall()
-        return [dict(r) for r in rows]
+        expected = _most_recent_trading_day()
+        result = []
+        for r in rows:
+            d = dict(r)
+            d["stale"] = d.get("flow_date") is not None and d["flow_date"] < expected
+            result.append(d)
+        return result
     except Exception as exc:
         logger.error("get_latest_flow(%s) failed: %s", symbol, exc)
         return []
@@ -261,34 +292,184 @@ def fetch_flow_batch(
     """
     start_ms = time.time()
     success_list = []
+    no_data_list = []
     failed_list = []
 
     for symbol in symbols:
         try:
             # Fetch a small window so we can compute streak from existing DB data
             result = fetch_and_store(symbol, date_str, date_str, source)
-            if result.get("status") == "error":
+            status_val = result.get("status")
+
+            if status_val == "error":
                 failed_list.append({"symbol": symbol, "error": result.get("error", "unknown")})
                 continue
 
+            # API returned empty -> compute signal from existing DB rows but
+            # tag as stale so callers know it's not fresh today's data
+            is_no_data = (status_val == "no_data")
+
             sig = compute_flow_signals(symbol, force=True)
-            success_list.append({
+            entry = {
                 "symbol": symbol,
                 "signal_label": sig.get("signal_label"),
                 "streak_days": sig.get("streak_days"),
-            })
+                "stale": sig.get("stale", is_no_data),
+            }
+            (no_data_list if is_no_data else success_list).append(entry)
         except Exception as exc:
             logger.error("Foreign flow batch failed for %s: %s", symbol, exc)
             failed_list.append({"symbol": symbol, "error": str(exc)})
 
     duration_ms = int((time.time() - start_ms) * 1000)
-    status = "ok" if not failed_list else ("partial" if success_list else "failed")
+    if failed_list and not (success_list or no_data_list):
+        status = "failed"
+    elif failed_list:
+        status = "partial"
+    elif no_data_list and not success_list:
+        status = "no_data"
+    elif no_data_list:
+        status = "partial_no_data"
+    else:
+        status = "ok"
 
     return {
         "status": status,
         "success_count": len(success_list),
+        "no_data_count": len(no_data_list),
         "failed_count": len(failed_list),
         "success": success_list,
+        "no_data": no_data_list,
+        "failed": failed_list,
+        "duration_ms": duration_ms,
+    }
+
+
+def fetch_realtime_batch(
+    symbols: list[str],
+    date_str: str,
+    source: str = "VCI",
+) -> dict:
+    """Realtime batch fetch via price_board — EOD primary path.
+
+    Unlike ``fetch_flow_batch`` (uses ``foreign_trade`` EOD endpoint, often
+    returns ``no_data`` at 15:15 because VCI publishes EOD data hours after
+    session close), this function reads ``Trading.price_board()`` which gives
+    the current/settled market snapshot. With scheduler running at 15:15
+    (30min after close at 14:45) the price_board values are stable.
+
+    One API call for the whole batch. Upsert + compute_flow_signals per symbol.
+    Return dict shape matches ``fetch_flow_batch`` so caller code in
+    ``modules.eod_job`` stays identical.
+
+    Args:
+        symbols:  List of stock tickers
+        date_str: Today's date YYYY-MM-DD (used as flow_date for upsert)
+        source:   Data source (VCI or CAFEF; KBS unsupported)
+
+    Returns:
+        Summary dict with status / success_count / no_data_count / failed_count
+        and per-bucket entry lists + duration_ms.
+    """
+    from modules.fetcher import fetch_foreign_flow_realtime
+
+    start_ms = time.time()
+    try:
+        target_date = date.fromisoformat(date_str)
+    except ValueError:
+        target_date = date.today()
+
+    success_list: list[dict] = []
+    no_data_list: list[dict] = []
+    failed_list: list[dict] = []
+    symbols_upper = [s.upper() for s in symbols]
+
+    # Step 1: one API call
+    try:
+        df = fetch_foreign_flow_realtime(symbols_upper, source=source)
+    except Exception as exc:
+        logger.error("Realtime fetch failed for %d symbols: %s", len(symbols_upper), exc)
+        duration_ms = int((time.time() - start_ms) * 1000)
+        return {
+            "status": "failed",
+            "success_count": 0,
+            "no_data_count": 0,
+            "failed_count": len(symbols_upper),
+            "success": [],
+            "no_data": [],
+            "failed": [{"symbol": s, "error": str(exc)} for s in symbols_upper],
+            "duration_ms": duration_ms,
+        }
+
+    # Build lookup by symbol for O(1) presence check
+    df_rows_by_sym: dict[str, dict] = {}
+    if df is not None and not df.empty:
+        for _, row in df.iterrows():
+            sym = str(row["symbol"]).upper()
+            df_rows_by_sym[sym] = row.to_dict()
+
+    # Step 2: per-symbol upsert + compute
+    for sym in symbols_upper:
+        row = df_rows_by_sym.get(sym)
+        if row is None:
+            # price_board didn't return this symbol (delist / halt / not listed)
+            no_data_list.append({
+                "symbol": sym,
+                "signal_label": None,
+                "streak_days": 0,
+                "stale": True,
+            })
+            continue
+
+        try:
+            total_room = row.get("total_room") or 0
+            current_room = row.get("current_room") or 0
+            room_pct = round(current_room / total_room * 100, 4) if total_room else None
+
+            _upsert_flow_row(
+                symbol=sym,
+                flow_date=target_date,
+                buy_volume=int(row["buy_volume"]) if row.get("buy_volume") is not None else None,
+                sell_volume=int(row["sell_volume"]) if row.get("sell_volume") is not None else None,
+                buy_value=float(row["buy_value"]) if row.get("buy_value") is not None else None,
+                sell_value=float(row["sell_value"]) if row.get("sell_value") is not None else None,
+                net_volume=int(row["net_volume"]) if row.get("net_volume") is not None else None,
+                net_value=float(row["net_value"]) if row.get("net_value") is not None else None,
+                room_remaining=int(current_room),
+                room_total=int(total_room),
+                room_pct=room_pct,
+            )
+
+            sig = compute_flow_signals(sym, target_date=target_date, force=True)
+            success_list.append({
+                "symbol": sym,
+                "signal_label": sig.get("signal_label"),
+                "streak_days": sig.get("streak_days"),
+                "stale": sig.get("stale", False),
+            })
+        except Exception as exc:
+            logger.error("Realtime batch row failed for %s: %s", sym, exc)
+            failed_list.append({"symbol": sym, "error": str(exc)})
+
+    duration_ms = int((time.time() - start_ms) * 1000)
+    if failed_list and not (success_list or no_data_list):
+        status = "failed"
+    elif failed_list:
+        status = "partial"
+    elif no_data_list and not success_list:
+        status = "no_data"
+    elif no_data_list:
+        status = "partial_no_data"
+    else:
+        status = "ok"
+
+    return {
+        "status": status,
+        "success_count": len(success_list),
+        "no_data_count": len(no_data_list),
+        "failed_count": len(failed_list),
+        "success": success_list,
+        "no_data": no_data_list,
         "failed": failed_list,
         "duration_ms": duration_ms,
     }
@@ -420,6 +601,7 @@ def _get_cached_from_db(symbol: str, target_date: date) -> Optional[dict]:
                 "foreign_pct": float(r["foreign_pct"]) if r.get("foreign_pct") is not None else None,
                 "relative_mag": float(r["relative_mag"]) if r.get("relative_mag") is not None else None,
                 "from_cache": True,
+                "stale": False,
             }
         return None
     except Exception as exc:

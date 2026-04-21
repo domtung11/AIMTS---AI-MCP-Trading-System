@@ -148,6 +148,103 @@ def fetch_foreign_trade(
         raise
 
 
+def fetch_foreign_flow_realtime(
+    symbols: list[str],
+    source: str | None = None,
+) -> pd.DataFrame:
+    """
+    Fetch realtime foreign flow snapshot via Trading.price_board().
+
+    Scheduler runs EOD at 15:15 ICT (30min after session close at 14:45) and
+    uses this function — price_board reflects the current/final market state
+    and is stable post-close. Unlike foreign_trade() which is EOD-final and
+    publishes several hours after close, price_board is always available
+    during and immediately after trading.
+
+    One API call -> all symbols in one go.
+
+    Args:
+        symbols: List of stock tickers
+        source:  Data source (VCI only; KBS not supported)
+
+    Returns:
+        Flat DataFrame with columns: symbol, buy_volume, sell_volume,
+        buy_value, sell_value, net_volume, net_value, current_room, total_room,
+        accumulated_volume. Empty DataFrame on KBS source or empty API result.
+    """
+    from datetime import date as _date
+
+    src = source or settings.default_source
+    if src.upper() == "KBS":
+        logger.warning("foreign flow realtime not supported on KBS source, returning empty")
+        return pd.DataFrame()
+
+    try:
+        from vnstock_data import Trading
+        trading = Trading(source=src)
+        symbols_upper = [s.upper() for s in symbols]
+        df_pb = trading.price_board(symbols_upper)
+
+        if df_pb is None or df_pb.empty:
+            logger.warning("price_board returned empty for %d symbols", len(symbols_upper))
+            return pd.DataFrame()
+
+        records: list[dict] = []
+        skipped_pre_market = 0
+        today = _date.today()
+        for _, row in df_pb.iterrows():
+            try:
+                sym = row[("listing", "symbol")]
+                buy_vol = float(row[("match", "foreign_buy_volume")] or 0)
+                sell_vol = float(row[("match", "foreign_sell_volume")] or 0)
+                buy_val = float(row[("match", "foreign_buy_value")] or 0)
+                sell_val = float(row[("match", "foreign_sell_value")] or 0)
+                current_room = float(row[("match", "current_room")] or 0)
+                total_room = float(row[("match", "total_room")] or 0)
+                acc_vol = float(row[("match", "accumulated_volume")] or 0)
+
+                # Pre-market guard: if the symbol has traded zero shares today,
+                # the session hasn't opened yet (called before 09:00 ICT) or
+                # the stock is halted. Either way, price_board has no useful
+                # data — skip instead of writing bogus zero rows.
+                if acc_vol <= 0:
+                    skipped_pre_market += 1
+                    continue
+
+                records.append({
+                    "symbol": str(sym).upper(),
+                    "trading_date": today,
+                    "buy_volume": int(buy_vol),
+                    "sell_volume": int(sell_vol),
+                    "buy_value": buy_val,
+                    "sell_value": sell_val,
+                    "net_volume": int(buy_vol - sell_vol),
+                    "net_value": buy_val - sell_val,
+                    "current_room": int(current_room),
+                    "total_room": int(total_room),
+                    "accumulated_volume": int(acc_vol),
+                    "source": src,
+                })
+            except (KeyError, TypeError, ValueError) as row_exc:
+                logger.warning("price_board row parse skipped (%s): %s", row_exc, row)
+
+        if skipped_pre_market:
+            logger.warning(
+                "price_board returned %d pre-market/halted rows (accumulated_volume=0), skipped",
+                skipped_pre_market,
+            )
+
+        logger.info(
+            "Fetched realtime foreign flow for %d/%d symbols via price_board",
+            len(records), len(symbols_upper),
+        )
+        return pd.DataFrame(records)
+
+    except Exception as exc:
+        logger.error("fetch_foreign_flow_realtime(%d symbols) failed: %s", len(symbols), exc)
+        raise
+
+
 def fetch_price_board(
     symbols: list[str],
     source: str | None = None,

@@ -346,6 +346,231 @@ class TestFetcher:
 
 
 # ---------------------------------------------------------------------------
+# Realtime fetcher + batch tests (Phase 6 — price_board EOD primary)
+# ---------------------------------------------------------------------------
+
+def _make_price_board_df(symbols_and_values: list[tuple]):
+    """Build a fake price_board DataFrame with MultiIndex columns.
+
+    `symbols_and_values`: list of (symbol, buy_vol, sell_vol, buy_val, sell_val,
+                                    current_room, total_room, acc_vol) tuples.
+    """
+    cols = [
+        ("listing", "symbol"),
+        ("match", "foreign_buy_volume"),
+        ("match", "foreign_sell_volume"),
+        ("match", "foreign_buy_value"),
+        ("match", "foreign_sell_value"),
+        ("match", "current_room"),
+        ("match", "total_room"),
+        ("match", "accumulated_volume"),
+    ]
+    df = pd.DataFrame(symbols_and_values, columns=pd.MultiIndex.from_tuples(cols))
+    return df
+
+
+class TestRealtimeFetcher:
+    """Tests for modules/fetcher.py fetch_foreign_flow_realtime."""
+
+    def test_happy_path_mapping(self):
+        """price_board MultiIndex -> flat DF with correct field mapping."""
+        from modules.fetcher import fetch_foreign_flow_realtime
+        fake_df = _make_price_board_df([
+            ("VCB", 1646300, 1324544, 98691772000.0, 79512727600.0, 817359669, 2506702528, 6442900),
+            ("FPT", 2496002, 1125967, 191242334400.0, 86244919000.0, 282754534, 834718489, 6876800),
+            ("HPG", 3410018, 1628041, 96455806650.0, 46029532750.0, 2021697936, 3760978268, 26441700),
+        ])
+        with patch("vnstock_data.Trading") as MockTrading:
+            mock_instance = MagicMock()
+            mock_instance.price_board.return_value = fake_df
+            MockTrading.return_value = mock_instance
+            df = fetch_foreign_flow_realtime(["vcb", "fpt", "hpg"], source="VCI")
+
+        assert len(df) == 3
+        assert set(df["symbol"]) == {"VCB", "FPT", "HPG"}
+        vcb = df[df["symbol"] == "VCB"].iloc[0]
+        assert vcb["buy_volume"] == 1646300
+        assert vcb["sell_volume"] == 1324544
+        assert vcb["net_volume"] == 1646300 - 1324544  # 321756
+        assert vcb["buy_value"] == 98691772000.0
+        assert vcb["current_room"] == 817359669
+        assert vcb["total_room"] == 2506702528
+        assert vcb["accumulated_volume"] == 6442900
+        assert vcb["source"] == "VCI"
+
+    def test_kbs_returns_empty(self):
+        """KBS source unsupported -> empty DF, no API call."""
+        from modules.fetcher import fetch_foreign_flow_realtime
+        with patch("vnstock_data.Trading") as MockTrading:
+            df = fetch_foreign_flow_realtime(["VCB"], source="KBS")
+            assert df.empty
+            MockTrading.assert_not_called()
+
+    def test_empty_price_board_returns_empty(self):
+        """Empty price_board -> empty DataFrame (no crash)."""
+        from modules.fetcher import fetch_foreign_flow_realtime
+        empty_df = _make_price_board_df([])
+        with patch("vnstock_data.Trading") as MockTrading:
+            mock_instance = MagicMock()
+            mock_instance.price_board.return_value = empty_df
+            MockTrading.return_value = mock_instance
+            df = fetch_foreign_flow_realtime(["VCB", "FPT"], source="VCI")
+            assert df.empty
+
+    def test_pre_market_skipped(self):
+        """Pre-market snapshot (accumulated_volume=0) -> row skipped, not
+        written as bogus zeros. Regression test for the 2026-04-21 08:39 ICT
+        bug where scheduler ran before session open and wrote 32 zero rows."""
+        from modules.fetcher import fetch_foreign_flow_realtime
+        fake_df = _make_price_board_df([
+            # VCB: pre-market, all zero
+            ("VCB", 0, 0, 0.0, 0.0, 817000000, 2506000000, 0),
+            # FPT: in-session, has trades
+            ("FPT", 2496002, 1125967, 191242334400.0, 86244919000.0, 282754534, 834718489, 6876800),
+            # HPG: also pre-market
+            ("HPG", 0, 0, 0.0, 0.0, 2021000000, 3760000000, 0),
+        ])
+        with patch("vnstock_data.Trading") as MockTrading:
+            mock_instance = MagicMock()
+            mock_instance.price_board.return_value = fake_df
+            MockTrading.return_value = mock_instance
+            df = fetch_foreign_flow_realtime(["VCB", "FPT", "HPG"], source="VCI")
+        # Only FPT should survive (accumulated_volume > 0)
+        assert len(df) == 1
+        assert df.iloc[0]["symbol"] == "FPT"
+
+
+class TestRealtimeBatch:
+    """Tests for modules/foreign_flow.py fetch_realtime_batch."""
+
+    def test_happy_path_upsert_and_compute(self, monkeypatch):
+        """Two symbols -> both upserted + computed, status='ok'."""
+        monkeypatch.setenv("VNSTOCK_API_KEY", "test")
+        monkeypatch.setenv("POSTGRES_PASSWORD", "test")
+
+        fake_df = pd.DataFrame([
+            {"symbol": "VCB", "trading_date": date(2026, 4, 20),
+             "buy_volume": 1646300, "sell_volume": 1324544,
+             "buy_value": 98691772000.0, "sell_value": 79512727600.0,
+             "net_volume": 321756, "net_value": 19179044400.0,
+             "current_room": 817359669, "total_room": 2506702528,
+             "accumulated_volume": 6442900, "source": "VCI"},
+            {"symbol": "FPT", "trading_date": date(2026, 4, 20),
+             "buy_volume": 2496002, "sell_volume": 1125967,
+             "buy_value": 191242334400.0, "sell_value": 86244919000.0,
+             "net_volume": 1370035, "net_value": 104997415400.0,
+             "current_room": 282754534, "total_room": 834718489,
+             "accumulated_volume": 6876800, "source": "VCI"},
+        ])
+        with patch("modules.fetcher.fetch_foreign_flow_realtime", return_value=fake_df), \
+             patch("modules.foreign_flow._upsert_flow_row") as mock_upsert, \
+             patch("modules.foreign_flow.compute_flow_signals") as mock_sig:
+            mock_sig.side_effect = [
+                {"signal_label": "INFLOW", "streak_days": 1, "stale": False},
+                {"signal_label": "STRONG_INFLOW", "streak_days": 3, "stale": False},
+            ]
+            from modules.foreign_flow import fetch_realtime_batch
+            result = fetch_realtime_batch(["VCB", "FPT"], "2026-04-20", "VCI")
+
+        assert result["status"] == "ok"
+        assert result["success_count"] == 2
+        assert result["no_data_count"] == 0
+        assert result["failed_count"] == 0
+        assert mock_upsert.call_count == 2
+        assert mock_sig.call_count == 2
+        # Verify room_pct computed correctly for VCB:
+        # 817359669/2506702528*100 = 32.6067...
+        vcb_call = mock_upsert.call_args_list[0]
+        room_pct = vcb_call.kwargs["room_pct"]
+        assert abs(room_pct - 32.6067) < 0.01
+
+    def test_partial_missing_symbol(self, monkeypatch):
+        """Request 3, price_board returns 2 -> third symbol goes to no_data."""
+        monkeypatch.setenv("VNSTOCK_API_KEY", "test")
+        monkeypatch.setenv("POSTGRES_PASSWORD", "test")
+
+        fake_df = pd.DataFrame([
+            {"symbol": "VCB", "trading_date": date(2026, 4, 20),
+             "buy_volume": 100, "sell_volume": 50,
+             "buy_value": 6000.0, "sell_value": 3000.0,
+             "net_volume": 50, "net_value": 3000.0,
+             "current_room": 100, "total_room": 1000,
+             "accumulated_volume": 500, "source": "VCI"},
+            {"symbol": "FPT", "trading_date": date(2026, 4, 20),
+             "buy_volume": 200, "sell_volume": 80,
+             "buy_value": 12000.0, "sell_value": 4800.0,
+             "net_volume": 120, "net_value": 7200.0,
+             "current_room": 200, "total_room": 800,
+             "accumulated_volume": 600, "source": "VCI"},
+        ])
+        with patch("modules.fetcher.fetch_foreign_flow_realtime", return_value=fake_df), \
+             patch("modules.foreign_flow._upsert_flow_row"), \
+             patch("modules.foreign_flow.compute_flow_signals") as mock_sig:
+            mock_sig.return_value = {"signal_label": "INFLOW", "streak_days": 1, "stale": False}
+            from modules.foreign_flow import fetch_realtime_batch
+            result = fetch_realtime_batch(["VCB", "FPT", "NEWSYM"], "2026-04-20", "VCI")
+
+        assert result["status"] == "partial_no_data"
+        assert result["success_count"] == 2
+        assert result["no_data_count"] == 1
+        assert result["failed_count"] == 0
+        assert result["no_data"][0]["symbol"] == "NEWSYM"
+        assert result["no_data"][0]["stale"] is True
+
+    def test_upsert_failure_isolates_symbol(self, monkeypatch):
+        """One symbol fails upsert -> others still succeed."""
+        monkeypatch.setenv("VNSTOCK_API_KEY", "test")
+        monkeypatch.setenv("POSTGRES_PASSWORD", "test")
+
+        fake_df = pd.DataFrame([
+            {"symbol": "VCB", "trading_date": date(2026, 4, 20),
+             "buy_volume": 100, "sell_volume": 50,
+             "buy_value": 6000.0, "sell_value": 3000.0,
+             "net_volume": 50, "net_value": 3000.0,
+             "current_room": 100, "total_room": 1000,
+             "accumulated_volume": 500, "source": "VCI"},
+            {"symbol": "FPT", "trading_date": date(2026, 4, 20),
+             "buy_volume": 200, "sell_volume": 80,
+             "buy_value": 12000.0, "sell_value": 4800.0,
+             "net_volume": 120, "net_value": 7200.0,
+             "current_room": 200, "total_room": 800,
+             "accumulated_volume": 600, "source": "VCI"},
+        ])
+        with patch("modules.fetcher.fetch_foreign_flow_realtime", return_value=fake_df), \
+             patch("modules.foreign_flow._upsert_flow_row") as mock_upsert, \
+             patch("modules.foreign_flow.compute_flow_signals") as mock_sig:
+            # First call fails, second succeeds
+            mock_upsert.side_effect = [Exception("DB unique constraint"), None]
+            mock_sig.return_value = {"signal_label": "INFLOW", "streak_days": 1, "stale": False}
+            from modules.foreign_flow import fetch_realtime_batch
+            result = fetch_realtime_batch(["VCB", "FPT"], "2026-04-20", "VCI")
+
+        assert result["status"] == "partial"
+        assert result["success_count"] == 1
+        assert result["failed_count"] == 1
+        assert result["failed"][0]["symbol"] == "VCB"
+        assert "DB unique constraint" in result["failed"][0]["error"]
+        assert result["success"][0]["symbol"] == "FPT"
+
+    def test_realtime_fetch_exception_all_fail(self, monkeypatch):
+        """fetch_foreign_flow_realtime raises -> all symbols go to failed."""
+        monkeypatch.setenv("VNSTOCK_API_KEY", "test")
+        monkeypatch.setenv("POSTGRES_PASSWORD", "test")
+
+        with patch("modules.fetcher.fetch_foreign_flow_realtime",
+                   side_effect=RuntimeError("API down")):
+            from modules.foreign_flow import fetch_realtime_batch
+            result = fetch_realtime_batch(["VCB", "FPT", "HPG"], "2026-04-20", "VCI")
+
+        assert result["status"] == "failed"
+        assert result["failed_count"] == 3
+        assert result["success_count"] == 0
+        assert result["no_data_count"] == 0
+        for entry in result["failed"]:
+            assert "API down" in entry["error"]
+
+
+# ---------------------------------------------------------------------------
 # MCP tool tests
 # ---------------------------------------------------------------------------
 
@@ -498,6 +723,131 @@ class TestEodIntegration:
             result = fetch_flow_batch(["VCB"], "2026-04-16")
             assert result["status"] == "failed"
             assert result["failed_count"] == 1
+
+    def test_batch_no_data_not_counted_as_success(self):
+        """API returns empty -> status='no_data' must land in no_data_list,
+        not success_list. Regression test for the bug that caused 2026-04-15+
+        data loss on the dashboard."""
+        with patch("modules.foreign_flow.fetch_and_store") as mock_store, \
+             patch("modules.foreign_flow.compute_flow_signals") as mock_sig:
+            mock_store.return_value = {"symbol": "VCB", "rows_saved": 0, "status": "no_data"}
+            mock_sig.return_value = {"signal_label": "INFLOW", "streak_days": 1, "stale": True}
+            from modules.foreign_flow import fetch_flow_batch
+            result = fetch_flow_batch(["VCB"], "2026-04-16")
+            assert result["status"] == "no_data"
+            assert result["success_count"] == 0
+            assert result["no_data_count"] == 1
+            assert result["failed_count"] == 0
+            assert result["no_data"][0]["symbol"] == "VCB"
+            assert result["no_data"][0]["stale"] is True
+
+    def test_batch_mixed_ok_no_data_error(self):
+        """Mixed batch: 1 ok + 1 no_data + 1 error -> partial status, per-bucket
+        counts."""
+        with patch("modules.foreign_flow.fetch_and_store") as mock_store, \
+             patch("modules.foreign_flow.compute_flow_signals") as mock_sig:
+            mock_store.side_effect = [
+                {"symbol": "VCB", "rows_saved": 1, "status": "ok"},
+                {"symbol": "FPT", "rows_saved": 0, "status": "no_data"},
+                {"symbol": "HPG", "rows_saved": 0, "status": "error", "error": "boom"},
+            ]
+            # stale from compute_flow_signals differs per symbol, but mock returns same for simplicity
+            mock_sig.return_value = {"signal_label": "INFLOW", "streak_days": 1, "stale": False}
+            from modules.foreign_flow import fetch_flow_batch
+            result = fetch_flow_batch(["VCB", "FPT", "HPG"], "2026-04-16")
+            assert result["status"] == "partial"
+            assert result["success_count"] == 1
+            assert result["no_data_count"] == 1
+            assert result["failed_count"] == 1
+            assert result["success"][0]["symbol"] == "VCB"
+            assert result["no_data"][0]["symbol"] == "FPT"
+            assert result["failed"][0]["symbol"] == "HPG"
+
+    def test_batch_partial_no_data(self):
+        """Some symbols have data, others don't -> partial_no_data."""
+        with patch("modules.foreign_flow.fetch_and_store") as mock_store, \
+             patch("modules.foreign_flow.compute_flow_signals") as mock_sig:
+            mock_store.side_effect = [
+                {"symbol": "VCB", "rows_saved": 1, "status": "ok"},
+                {"symbol": "FPT", "rows_saved": 0, "status": "no_data"},
+            ]
+            mock_sig.return_value = {"signal_label": "NEUTRAL", "streak_days": 0, "stale": False}
+            from modules.foreign_flow import fetch_flow_batch
+            result = fetch_flow_batch(["VCB", "FPT"], "2026-04-16")
+            assert result["status"] == "partial_no_data"
+            assert result["success_count"] == 1
+            assert result["no_data_count"] == 1
+            assert result["failed_count"] == 0
+
+
+class TestStaleFlag:
+    """Tests for the `stale` field on compute_flow_signals and get_latest_flow."""
+
+    @patch("modules.foreign_flow._load_recent_rows")
+    @patch("modules.foreign_flow._get_cached_from_db", return_value=None)
+    @patch("modules.foreign_flow._update_derived_fields")
+    @patch("modules.foreign_flow._compute_foreign_pct", return_value=5.0)
+    def test_compute_stale_true_when_target_missing(self, mock_pct, mock_update, mock_cache, mock_load):
+        """Request target_date that has no row in DB -> stale=True (signal is
+        computed from the most recent available row, which is older)."""
+        from modules.foreign_flow import compute_flow_signals
+        rows = _make_flow_rows(3, net_positive=True, start_date=date(2026, 4, 15))
+        mock_load.return_value = rows
+        result = compute_flow_signals("VCB", date(2026, 4, 17), persist=False)
+        assert result["stale"] is True
+        # most recent available row is 2026-04-15
+        assert result["flow_date"] == "2026-04-15"
+
+    @patch("modules.foreign_flow._load_recent_rows")
+    @patch("modules.foreign_flow._get_cached_from_db", return_value=None)
+    @patch("modules.foreign_flow._update_derived_fields")
+    @patch("modules.foreign_flow._compute_foreign_pct", return_value=5.0)
+    def test_compute_stale_false_when_target_present(self, mock_pct, mock_update, mock_cache, mock_load):
+        """Request target_date with matching row -> stale=False."""
+        from modules.foreign_flow import compute_flow_signals
+        rows = _make_flow_rows(3, net_positive=True, start_date=date(2026, 4, 17))
+        mock_load.return_value = rows
+        result = compute_flow_signals("VCB", date(2026, 4, 17), persist=False)
+        assert result["stale"] is False
+        assert result["flow_date"] == "2026-04-17"
+
+    @patch("modules.foreign_flow._load_recent_rows", return_value=[])
+    @patch("modules.foreign_flow._get_cached_from_db", return_value=None)
+    def test_compute_stale_true_when_no_data_at_all(self, mock_cache, mock_load):
+        """No rows in DB -> stale=True (nothing to rely on)."""
+        from modules.foreign_flow import compute_flow_signals
+        result = compute_flow_signals("VCB", date(2026, 4, 17), persist=False)
+        assert result["signal_label"] == "NEUTRAL"
+        assert result["stale"] is True
+
+    @patch("modules.foreign_flow._most_recent_trading_day", return_value=date(2026, 4, 17))
+    def test_get_latest_flow_marks_stale_per_row(self, mock_td):
+        """Rows older than most recent trading day are marked stale=True."""
+        fake_rows = [
+            {"symbol": "VCB", "flow_date": date(2026, 4, 15), "net_volume": 100,
+             "net_value": 1000.0, "room_pct": 9.8, "foreign_pct": None,
+             "relative_mag": None, "signal_label": "INFLOW", "streak_days": 1,
+             "buy_volume": 100, "sell_volume": 50, "buy_value": 6000.0, "sell_value": 3000.0,
+             "room_remaining": None, "room_total": None, "computed_at": None},
+            {"symbol": "VCB", "flow_date": date(2026, 4, 17), "net_volume": 200,
+             "net_value": 2000.0, "room_pct": 9.9, "foreign_pct": None,
+             "relative_mag": None, "signal_label": "INFLOW", "streak_days": 2,
+             "buy_volume": 200, "sell_volume": 80, "buy_value": 12000.0, "sell_value": 4800.0,
+             "room_remaining": None, "room_total": None, "computed_at": None},
+        ]
+        mock_cur = MagicMock()
+        mock_cur.fetchall.return_value = fake_rows
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+        with patch("modules.foreign_flow.get_db_connection") as mock_get:
+            mock_get.return_value.__enter__.return_value = mock_conn
+            from modules.foreign_flow import get_latest_flow
+            result = get_latest_flow("VCB", days=30)
+        assert len(result) == 2
+        # rows[0] = 2026-04-15 (older than expected 04-17) -> stale
+        assert result[0]["stale"] is True
+        # rows[1] = 2026-04-17 (matches expected) -> fresh
+        assert result[1]["stale"] is False
 
 
 # ---------------------------------------------------------------------------

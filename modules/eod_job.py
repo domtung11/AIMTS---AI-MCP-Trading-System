@@ -169,21 +169,43 @@ def run_eod_job(triggered_by: str = "scheduler", force: bool = False) -> dict:
             logger.warning("analyst module not found — skipping signal computation")
     # ── Foreign flow ────────────────────────────────────────────────────────
     foreign_flow_results: dict = {}
+    ff_gap_fill_result: dict = {}
     if success_list:
         try:
             from config import get_settings as _get_settings
             _cfg = _get_settings()
             if _cfg.foreign_flow_enabled:
-                from modules.foreign_flow import fetch_flow_batch
-                logger.info("Fetching foreign flow for %d symbols", len(success_list))
-                foreign_flow_results = fetch_flow_batch(
+                # Step 1: realtime snapshot via price_board (covers today).
+                # Stable at 15:15 (30min after session close at 14:45). Faster
+                # + more reliable than foreign_trade (which publishes hours late).
+                from modules.foreign_flow import fetch_realtime_batch
+                logger.info("Fetching foreign flow realtime for %d symbols", len(success_list))
+                foreign_flow_results = fetch_realtime_batch(
                     success_list, today_str, source
                 )
                 logger.info(
-                    "Foreign flow done -- success=%s, failed=%s",
+                    "Foreign flow done -- success=%s, no_data=%s, failed=%s",
                     foreign_flow_results.get("success_count", 0),
+                    foreign_flow_results.get("no_data_count", 0),
                     foreign_flow_results.get("failed_count", 0),
                 )
+
+                # Step 2: historical gap-fill via foreign_trade (recovers past
+                # days missed due to scheduler outage). Option A safety net.
+                try:
+                    ff_gaps = _detect_ff_gaps(success_list)
+                    if ff_gaps:
+                        logger.info("Foreign flow historical gaps detected: %d symbols", len(ff_gaps))
+                        ff_gap_fill_result = _fill_ff_gaps(ff_gaps, source)
+                        logger.info(
+                            "Foreign flow gap-fill -- filled=%s, failed=%s",
+                            ff_gap_fill_result.get("filled", 0),
+                            ff_gap_fill_result.get("failed", 0),
+                        )
+                    else:
+                        logger.info("No foreign flow gaps in last %d days", GAP_LOOKBACK_DAYS)
+                except Exception as gap_exc:
+                    logger.warning("Foreign flow gap-fill skipped: %s", gap_exc)
         except Exception as ff_exc:
             logger.warning("Foreign flow skipped: %s", ff_exc)
 
@@ -364,6 +386,138 @@ def _fill_gaps(
                     pass  # already logged inside fetch_and_store
     except Exception:
         pass
+
+    return {"filled": filled, "failed": failed, "details": details}
+
+
+# ── Foreign flow gap detection and fill (independent of price gaps) ─────────
+
+def _detect_ff_gaps(
+    symbols: list[str],
+    lookback_days: int = GAP_LOOKBACK_DAYS,
+) -> dict[str, list[date]]:
+    """
+    Check the last N calendar days for missing foreign_flow rows.
+
+    VCI often publishes foreign trade data with a delay (not ready at the
+    15:00 EOD cut-off). This means today's fetch can return empty and the row
+    is lost forever unless we re-check later. This function catches that by
+    scanning the last N trading days.
+
+    Args:
+        symbols:       List of stock tickers to check
+        lookback_days: Calendar days to look back (default 7)
+
+    Returns:
+        Dict of {symbol: [missing_date, ...]}. Only symbols with gaps
+        are included. Empty dict means no gaps found.
+    """
+    from modules.auth import get_db_connection
+    from modules.holiday import get_trading_days
+
+    today = date.today()
+    start = today - timedelta(days=lookback_days)
+
+    # Include today — if trading day AND API has published, gap-fill recovers it
+    expected = set(get_trading_days(start, today))
+    if not expected:
+        return {}
+
+    sql = """
+        SELECT symbol, flow_date
+        FROM foreign_flow
+        WHERE flow_date >= %s AND flow_date <= %s
+          AND symbol = ANY(%s)
+    """
+    try:
+        existing: dict[str, set[date]] = {s.upper(): set() for s in symbols}
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql, (start, today, [s.upper() for s in symbols]))
+                for row in cur.fetchall():
+                    existing.setdefault(row["symbol"], set()).add(row["flow_date"])
+    except Exception as exc:
+        logger.warning("FF gap detection DB query failed: %s", exc)
+        return {}
+
+    gaps: dict[str, list[date]] = {}
+    for symbol in symbols:
+        sym = symbol.upper()
+        missing = sorted(expected - existing.get(sym, set()))
+        if missing:
+            gaps[sym] = missing
+    return gaps
+
+
+def _fill_ff_gaps(
+    gaps: dict[str, list[date]],
+    source: str,
+) -> dict:
+    """
+    Backfill missing foreign_flow rows via fetch_and_store over [min..max] range.
+
+    One API call per symbol (range query), not per missing date, to minimise
+    load. Uses fetch_and_store so no_data/error handling is consistent with
+    the main fetch path.
+
+    Args:
+        gaps:   Dict of {symbol: [missing_date, ...]}
+        source: Data source (typically 'VCI')
+
+    Returns:
+        Summary dict with filled/failed counts and per-symbol details.
+    """
+    if not gaps:
+        return {"filled": 0, "failed": 0, "details": []}
+
+    from modules.foreign_flow import fetch_and_store, compute_flow_signals
+
+    filled = 0
+    failed = 0
+    details: list[dict] = []
+
+    for symbol, missing_dates in gaps.items():
+        start_str = min(missing_dates).isoformat()
+        end_str = max(missing_dates).isoformat()
+        try:
+            result = fetch_and_store(symbol, start_str, end_str, source)
+            rows_saved = result.get("rows_saved", 0)
+            status = result.get("status")
+            if rows_saved > 0:
+                # Recompute signals for each newly-filled date
+                for d in missing_dates:
+                    try:
+                        compute_flow_signals(symbol, target_date=d, force=True)
+                    except Exception as sig_exc:
+                        logger.warning("FF gap-fill signal recompute %s %s failed: %s",
+                                       symbol, d, sig_exc)
+                logger.info(
+                    "FF gap-fill OK: %s — %d rows (%s to %s, %d gap dates)",
+                    symbol, rows_saved, start_str, end_str, len(missing_dates),
+                )
+                filled += 1
+                details.append({
+                    "symbol": symbol, "rows": rows_saved,
+                    "gap_dates": len(missing_dates), "status": "ok",
+                })
+            else:
+                # API still empty -> log but don't count as failure (upstream delay)
+                logger.info(
+                    "FF gap-fill no-data: %s — %s (%s to %s, %d gap dates still open)",
+                    symbol, status, start_str, end_str, len(missing_dates),
+                )
+                details.append({
+                    "symbol": symbol, "rows": 0,
+                    "gap_dates": len(missing_dates), "status": status or "no_data",
+                })
+        except Exception as exc:
+            logger.warning("FF gap-fill FAILED: %s — %s", symbol, exc)
+            failed += 1
+            details.append({
+                "symbol": symbol, "rows": 0,
+                "gap_dates": len(missing_dates), "status": "error",
+                "error": str(exc),
+            })
 
     return {"filled": filled, "failed": failed, "details": details}
 
