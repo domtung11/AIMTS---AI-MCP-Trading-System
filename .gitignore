@@ -16,6 +16,10 @@ venv/
 data/
 logs/
 
+# Runtime caches (24h TTL Special Interest bundles, etc.)
+.cache/
+.pytest_cache/
+
 # IDE & local tool config
 .vscode/
 .idea/
