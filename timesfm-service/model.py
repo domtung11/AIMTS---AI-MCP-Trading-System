@@ -4,7 +4,9 @@ Uses the timesfm 1.3.0 API:
   TimesFm(hparams, checkpoint) + model.forecast(inputs, freq)
 """
 
+import json
 import logging
+import os
 from datetime import date, timedelta
 
 import numpy as np
@@ -17,6 +19,48 @@ logger = logging.getLogger(__name__)
 # Module-level model singleton
 _model = None
 _settings: ServiceSettings | None = None
+
+# Shared holiday calendar (lives at project root, one level up from this file)
+_MODULE_DIR = os.path.dirname(os.path.abspath(__file__))
+HOLIDAYS_PATH = os.path.join(_MODULE_DIR, "..", "holidays.json")
+
+
+def _load_holidays(year: int) -> set[str]:
+    """Load Vietnamese public holidays for `year` from ../holidays.json.
+
+    Returns a set of YYYY-MM-DD strings. Returns empty set if the file is
+    missing, unreadable, or the year is not in the file -- falling back to
+    weekend-only skip (preserves previous behaviour on missing-year data).
+    """
+    try:
+        with open(HOLIDAYS_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        return set(data.get(str(year), []))
+    except Exception as exc:
+        logger.warning("Cannot load holidays for %d: %s", year, exc)
+        return set()
+
+
+def _is_trading_day(d: date, holidays: set[str]) -> bool:
+    """True if `d` is neither a weekend nor a Vietnamese public holiday."""
+    return d.weekday() < 5 and d.isoformat() not in holidays
+
+
+def _compute_forecast_dates(today: date, horizon: int) -> list[date]:
+    """Return the next `horizon` Vietnamese trading days after `today`.
+
+    Skips weekends AND public holidays. Loads holidays for `today.year` and
+    `today.year + 1` so long horizons that cross year boundary are covered.
+    """
+    holidays = _load_holidays(today.year) | _load_holidays(today.year + 1)
+    dates: list[date] = []
+    cursor = today
+    for _ in range(horizon):
+        cursor += timedelta(days=1)
+        while not _is_trading_day(cursor, holidays):
+            cursor += timedelta(days=1)
+        dates.append(cursor)
+    return dates
 
 
 def load_model(settings: ServiceSettings) -> None:
@@ -86,14 +130,14 @@ def predict(
     points = mean_forecast[0, :horizon].tolist()
     quantiles = quantile_forecast[0, :horizon, :]  # shape: (horizon, 10)
 
-    # Build per-day forecast objects
-    today = date.today()
+    # Build per-day forecast objects. `_compute_forecast_dates` advances one
+    # trading day at a time (skipping weekends + VN public holidays), so the
+    # N returned dates are always distinct and always valid trading days.
+    forecast_dates = _compute_forecast_dates(date.today(), horizon)
+
     forecasts = []
     for day_idx in range(horizon):
-        target_date = today + timedelta(days=day_idx + 1)
-        # Skip weekends naively (shift forward)
-        while target_date.weekday() >= 5:
-            target_date += timedelta(days=1)
+        target_date = forecast_dates[day_idx]
 
         q_row = quantiles[day_idx].tolist()
         # q_row: [mean, P10, P20, P30, P40, P50, P60, P70, P80, P90]
