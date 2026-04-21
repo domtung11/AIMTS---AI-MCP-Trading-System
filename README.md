@@ -157,6 +157,8 @@ vnstock-mcp/
 │                              #   cache_clear (09:00 ICT), warmup (14:55),
 │                              #   eod_fetch (15:00), news_crawl (15:02),
 │                              #   prediction (15:05), db_keepalive (every 30 min)
+│                              # Warmup + prediction jobs call ensure_timesfm_running()
+│                              # from modules/timesfm_launcher.py as TimesFM pre-flight.
 │
 ├── config.py                  # pydantic-settings — all config loaded from .env
 │                              # Only property: postgres_dsn (computed connection string)
@@ -198,8 +200,10 @@ vnstock-mcp/
 │
 ├── timesfm-service/           # TimesFM prediction microservice (Sprint 5a)
 │   ├── main.py                # FastAPI app at localhost:8100
-│   ├── requirements.txt       # ML dependencies (timesfm, torch, etc.)
-│   └── ...                    # Model config and utilities
+│   ├── config.py              # Service config (model, device, thresholds)
+│   ├── model.py               # TimesFM wrapper (singleton, GPU/CPU)
+│   │                          #   + holiday-aware forecast dates (reads ../holidays.json)
+│   └── requirements.txt       # ML dependencies (timesfm, torch, etc.)
 │
 ├── migrations/
 │   ├── 001_init.sql           # price_history + fetch_log tables
@@ -249,12 +253,17 @@ vnstock-mcp/
 │   │                          # predict_symbol(), predict_batch(), _store_predictions()
 │   │                          # Graceful degradation if service is down
 │   │
+│   ├── timesfm_launcher.py    # Shared TimesFM subprocess launcher (post-Sprint 5b.5)
+│   │                          # is_timesfm_running(), start_timesfm(),
+│   │                          # ensure_timesfm_running() — used by both
+│   │                          # start_with_timesfm.py and scheduler.py for pre-flight
+│   │
 │   ├── foreign_flow.py        # Foreign Flow (Khoi Ngoai) module (Sprint 6a)
 │   │                          # fetch_and_store(), compute_flow_signals(), get_latest_flow()
 │   │                          # fetch_flow_batch() for EOD job, enhanced metrics:
 │   │                          #   room_pct, foreign_pct, relative_mag
 │   │
-│   ├── volume_confirm.py      # Volume Confirmation module (Sprint 6b, ~520 lines)
+│   ├── volume_confirm.py      # Volume Confirmation module (Sprint 6b, ~575 lines)
 │   │                          # compute_volume_signals(symbol, target_date, force, persist)
 │   │                          # get_latest_volume(), compute_volume_batch() for EOD job
 │   │                          # Reads OHLCV directly from price_history (no API fetch)
@@ -293,6 +302,7 @@ vnstock-mcp/
     ├── test_signal_fix.py     # force/persist params in compute_signals() (bug fix coverage)
     ├── test_sprint4_telegram.py # Telegram alerter, config validation, message truncation (28 tests)
     ├── test_sprint5_prediction.py # TimesFM predictor, MCP tools, config, DB storage (32 tests)
+    ├── test_timesfm_launcher.py # Shared TimesFM launcher: health check, subprocess, ensure_running, scheduler wire-up (20 tests)
     ├── test_foreign_flow.py   # Foreign flow signals, enhanced metrics, MCP tools, EOD (61 tests)
     ├── test_gap_fill.py       # Gap detection, fill, symbol onboarding (21 tests)
     ├── test_volume_confirm.py # Volume signal labels, streak, ratios, cache, batch + EOD, MCP tools, config (55 tests)
@@ -870,7 +880,7 @@ Run with coverage report:
 & "C:\Users\<YourUsername>\.venv\Scripts\python.exe" -m pytest tests/ --cov=. --cov-report=term-missing
 ```
 
-**Current test status:** 637 tests (`def test_` count) across 22 test files | Coverage: >80%
+**Current test status:** 657 tests (`def test_` count) across 23 test files | Coverage: >80%
 *(pytest runnable count may be higher due to `@pytest.mark.parametrize` expansions.)*
 
 | Test file | Coverage area |
@@ -1000,4 +1010,4 @@ remove: remove: deprecated TCBS screener call
 
 ---
 
-*Last updated: 2026-04-21 | v0.8.5-dev — Sprint 5b.5 done, 637 tests, 36 MCP tools*
+*Last updated: 2026-04-21 | v0.8.5-dev — Sprint 5b.5 done, 657 tests, 36 MCP tools*

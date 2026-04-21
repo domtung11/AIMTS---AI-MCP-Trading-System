@@ -231,11 +231,15 @@ vnstock-mcp/
 │   │                      # send_message() + send_telegram_alert(), 4096-char truncation
 │   ├── predictor.py       # TimesFM microservice HTTP client (Sprint 5a)
 │   │                      # predict_symbol(), predict_batch(), _store_predictions()
+│   ├── timesfm_launcher.py # Shared TimesFM subprocess launcher (post-Sprint 5b.5)
+│   │                      # is_timesfm_running(), start_timesfm(),
+│   │                      # ensure_timesfm_running() — used by both
+│   │                      # start_with_timesfm.py and scheduler.py for pre-flight
 │   ├── foreign_flow.py    # Foreign Flow (Khoi Ngoai) module (Sprint 6a)
 │   │                      # fetch_and_store(), compute_flow_signals(), get_latest_flow()
 │   │                      # fetch_flow_batch() for EOD job, enhanced metrics:
 │   │                      #   room_pct, foreign_pct, relative_mag
-│   ├── volume_confirm.py  # Volume Confirmation module (Sprint 6b, ~520 lines)
+│   ├── volume_confirm.py  # Volume Confirmation module (Sprint 6b, ~575 lines)
 │   │                      # compute_volume_signals(symbol, target_date, force, persist)
 │   │                      # get_latest_volume(symbol, days=30), compute_volume_batch()
 │   │                      # Reads OHLCV from price_history (no API fetch)
@@ -269,7 +273,7 @@ vnstock-mcp/
 ├── timesfm-service/       # TimesFM prediction microservice (Sprint 5a)
 │   ├── main.py            # FastAPI app at localhost:8100
 │   ├── config.py          # Service configuration (model, device, thresholds)
-│   ├── model.py           # TimesFM wrapper (singleton, GPU/CPU)
+│   ├── model.py           # TimesFM wrapper (singleton, GPU/CPU) + holiday-aware forecast dates (reads ../holidays.json)
 │   └── requirements.txt   # ML dependencies (timesfm, torch, etc.)
 └── tests/
     ├── test_sprint1.py        # 30 tests (Sprint 1 tools)
@@ -283,6 +287,7 @@ vnstock-mcp/
     ├── test_signal_fix.py     # 12 tests (force/persist params, stale signal fix)
     ├── test_sprint4_telegram.py # 28 tests (Telegram alerter, config, truncation)
     ├── test_sprint5_prediction.py # 32 tests (TimesFM predictor, MCP tools, config)
+    ├── test_timesfm_launcher.py # 20 tests (TimesFM launcher: health check, subprocess start, ensure_running, scheduler wire-up)
     ├── test_foreign_flow.py   # 61 tests (foreign flow signals, enhanced metrics, MCP tools, EOD)
     ├── test_gap_fill.py       # 21 tests (gap detection, fill, onboarding)
     ├── test_volume_confirm.py # 55 tests (volume signal labels, streak, ratios, cache, batch + EOD, MCP tools, config, helpers)
@@ -422,10 +427,10 @@ All job times derive from `SCHEDULER_EOD_TIME` (default `15:00`, deployment `15:
 | Job ID | Schedule | Function | misfire_grace_time |
 |---|---|---|---|
 | `cache_clear` | `SCHEDULER_CACHE_CLEAR_TIME` (09:00) Mon–Fri | Clear analyst RAM cache before trading day | 3600s |
-| `warmup` | EOD_TIME - 5min Mon–Fri | Pre-heat DB connection before EOD job | 120s |
+| `warmup` | EOD_TIME - 5min Mon–Fri | Pre-heat DB connection + TimesFM pre-flight (`ensure_timesfm_running()`) before EOD job | 120s |
 | `eod_fetch` | `SCHEDULER_EOD_TIME` Mon–Fri | Gap-fill + EOD fetch + signals + foreign flow + volume + predictions | 3600s |
 | `news_crawl` | EOD_TIME + 2min Mon–Fri | Post-EOD news crawl from financial sites | 3600s |
-| `prediction` | EOD_TIME + 5min Mon–Fri | TimesFM batch predictions for watchlist (if `TIMESFM_ENABLED`) | 3600s |
+| `prediction` | EOD_TIME + 5min Mon–Fri | TimesFM batch predictions for watchlist (if `TIMESFM_ENABLED`) — calls `ensure_timesfm_running()` as backup pre-flight | 3600s |
 | `db_keepalive` | Every `DB_KEEPALIVE_INTERVAL_MINUTES` (30 min), all week | `SELECT 1` to keep TCP connection alive (if interval > 0) | 60s |
 
 ---
@@ -572,6 +577,8 @@ Note: Foreign flow and volume_confirm modules have **no RAM cache** — DB-only 
 
 **Symbol onboarding** (`_onboard_symbol()` in `server.py`): when `add_to_watchlist()` adds a new symbol (status="added"), it auto-fetches ~1100 days of price history (for TimesFM), 100 days of foreign flow, and ~100 days of volume signals, and computes initial RSI/MACD signals.
 
+**TimesFM pre-flight** (post-Sprint 5b.5): the `warmup` job (`scheduler.py`, `scheduled_warmup`) calls `ensure_timesfm_running()` from `modules/timesfm_launcher.py` after DB warmup — ensures the TimesFM microservice is alive before the EOD prediction window (addresses the "Claude Desktop closed → TimesFM not running → prediction job skips" failure mode). The `prediction` job also calls `ensure_timesfm_running()` as a backup check. Module exports: `is_timesfm_running()` (health probe), `start_timesfm()` (subprocess launch), `ensure_timesfm_running()` (check + start + wait).
+
 ---
 
 ## 12. VNSTOCK LIBRARY
@@ -627,7 +634,7 @@ Insights().screener()
 | S5b.5 | Data-layer split | ✅ Done | — | `renderers/` package (template.html + render_html.py + SCHEMA.md), `render_dashboard` MCP tool (35→36), prompts v3/v5 (v2/v4 kept as fallback), 46 new tests, saves ~23K output tokens per dashboard run |
 | S6c | Make it complete | 📋 Planned | — | Intraday data, FX rates, macro indicators, full README |
 
-**Total tests:** 637 `def test_` functions across 22 test files (pytest runnable count may be higher due to `@pytest.mark.parametrize`). Sprint 5b.5 added 4 files: test_renderer (37), test_si_cache (11), test_watchlist (15), test_setup_metrics_allow_low (8).
+**Total tests:** 657 `def test_` functions across 23 test files (pytest runnable count may be higher due to `@pytest.mark.parametrize`). Sprint 5b.5 added 4 files: test_renderer (37), test_si_cache (11), test_watchlist (15), test_setup_metrics_allow_low (8). Post-Sprint 5b.5 added 1 file: test_timesfm_launcher (20).
 
 ### Sprint 3 key technical decisions:
 - RSI(14) and MACD(12,26,9) implemented in pure pandas (not vnstock_ta directly) for reliability
@@ -738,7 +745,7 @@ Insights().screener()
 - Filename collision policy lifted verbatim from v4 Section 7.3: `_v2`, `_v3`, ..., `_v99`. Beyond that a `ValueError` is raised (clean `.dashboards/` manually).
 - Companion JSON archive at `.dashboards/json/<same-stem>.json` is written alongside every HTML — lets us rebuild a past dashboard's HTML at any time without re-running Claude (cheap migration path when we change the template later).
 - Prompts v3/v5 are new files; v2/v4 are preserved on disk as fallback. Rollback = one-line reference swap in the orchestrator.
-- Tests: 37 `def test_` in `tests/test_renderer.py` (2 load_template + 14 validate_data incl. 10 parametrized missing-key + 7 inject_data + 4 resolve_output_path + 4 render end-to-end + 6 MCP tool integration + 4 byte-identity UI preservation) + 11 in `test_si_cache.py` + 15 in `test_watchlist.py` + 8 in `test_setup_metrics_allow_low.py` = 71 new. Total now 637 `def test_` across 22 files. All pass.
+- Tests: 37 `def test_` in `tests/test_renderer.py` (2 load_template + 14 validate_data incl. 10 parametrized missing-key + 7 inject_data + 4 resolve_output_path + 4 render end-to-end + 6 MCP tool integration + 4 byte-identity UI preservation) + 11 in `test_si_cache.py` + 15 in `test_watchlist.py` + 8 in `test_setup_metrics_allow_low.py` = 71 new. Total was 637 `def test_` across 22 files at Sprint 5b.5 close; post-Sprint 5b.5 added `test_timesfm_launcher.py` (20 tests) → 657 across 23 files. All pass.
 
 ### Dashboard milestone completed:
 - `prompts/dashboard_prompt.md` — system prompt for HTML dashboard + Trade Setups section (Senior Trader persona, entry/SL/TP/R:R)
