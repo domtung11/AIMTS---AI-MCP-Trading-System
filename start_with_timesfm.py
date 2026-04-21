@@ -2,7 +2,7 @@
 
 Claude Desktop calls this instead of server.py directly.
 The TimesFM service starts as a background subprocess with output
-redirected to logs/timesfm.log — stdout stays clean for MCP STDIO.
+redirected to logs/timesfm.log -- stdout stays clean for MCP STDIO.
 
 If the TimesFM service is already running or the venv is missing,
 the wrapper silently skips and proceeds with the MCP server only.
@@ -13,77 +13,39 @@ import os
 import subprocess
 import sys
 
-import httpx
+# Ensure project root is on sys.path so `modules.*` and `config` imports work
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-# ---------------------------------------------------------------------------
-# Paths
-# ---------------------------------------------------------------------------
+from modules.timesfm_launcher import (
+    is_timesfm_running,
+    start_timesfm,
+)
 
-PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
-TIMESFM_DIR = os.path.join(PROJECT_DIR, "timesfm-service")
-TIMESFM_VENV_PYTHON = os.path.join(TIMESFM_DIR, ".venv", "Scripts", "python.exe")
-LOG_DIR = os.path.join(PROJECT_DIR, "logs")
-
-_timesfm_proc = None
-_log_file = None
+_timesfm_proc: subprocess.Popen | None = None
 
 
-# ---------------------------------------------------------------------------
-# TimesFM lifecycle
-# ---------------------------------------------------------------------------
+def _start_if_needed() -> None:
+    """Launch TimesFM only if it isn't already responding on /health."""
+    global _timesfm_proc
 
-def _is_timesfm_running() -> bool:
-    """Check if the TimesFM service is already responding on port 8100."""
-    try:
-        resp = httpx.get("http://localhost:8100/health", timeout=2)
-        return resp.status_code == 200
-    except Exception:
-        return False
+    if is_timesfm_running():
+        return  # already running externally -- nothing to do
+
+    _timesfm_proc = start_timesfm()
 
 
-def _start_timesfm():
-    """Start TimesFM uvicorn as a background subprocess."""
-    global _timesfm_proc, _log_file
-
-    if _is_timesfm_running():
-        return  # already running externally
-
-    if not os.path.exists(TIMESFM_VENV_PYTHON):
-        return  # venv not set up — skip silently
-
-    os.makedirs(LOG_DIR, exist_ok=True)
-    _log_file = open(os.path.join(LOG_DIR, "timesfm.log"), "a")
-
-    _timesfm_proc = subprocess.Popen(
-        [
-            TIMESFM_VENV_PYTHON, "-m", "uvicorn", "main:app",
-            "--host", "0.0.0.0", "--port", "8100",
-        ],
-        cwd=TIMESFM_DIR,
-        stdout=_log_file,
-        stderr=_log_file,
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    )
-
-
-def _cleanup():
-    """Terminate the TimesFM subprocess on exit."""
+def _cleanup() -> None:
+    """Terminate the TimesFM subprocess on exit (only if we started it)."""
     if _timesfm_proc and _timesfm_proc.poll() is None:
         _timesfm_proc.terminate()
         try:
             _timesfm_proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             _timesfm_proc.kill()
-    if _log_file:
-        _log_file.close()
 
-
-# ---------------------------------------------------------------------------
-# Entry point
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    _start_timesfm()
+    _start_if_needed()
     atexit.register(_cleanup)
 
     # Identical to server.py __main__ block

@@ -129,6 +129,9 @@ def scheduled_warmup():
     """
     Warm-up job: runs 5 minutes before EOD to wake up DB connection
     and vnstock auth — prevents cold-start timeout on the EOD fetch.
+    Also pre-flights the TimesFM microservice (starts it if down) so the
+    EOD and prediction jobs don't hit an unreachable service when Claude
+    Desktop is closed.
     """
     logger.info("=" * 60)
     logger.info("Warm-up job triggered -- pre-heating DB connection")
@@ -138,6 +141,17 @@ def scheduled_warmup():
         logger.info(f"Warm-up OK -- DB responded, VCB cache status: has_data={result.get('has_data')}")
     except Exception as exc:
         logger.warning(f"Warm-up failed (non-critical): {exc}")
+
+    if get_settings().timesfm_enabled:
+        try:
+            from modules.timesfm_launcher import ensure_timesfm_running
+            if ensure_timesfm_running():
+                logger.info("TimesFM pre-flight OK")
+            else:
+                logger.warning("TimesFM pre-flight failed (non-critical) -- prediction jobs will skip")
+        except Exception as exc:
+            logger.warning(f"TimesFM pre-flight raised (non-critical): {exc}")
+
     logger.info("=" * 60)
 
 
@@ -176,6 +190,12 @@ def scheduled_prediction():
     logger.info("TimesFM prediction job triggered by scheduler")
     logger.info("=" * 60)
     try:
+        # Backup pre-flight: warmup normally started TimesFM 10 minutes ago,
+        # but if the scheduler started late or the service died since then,
+        # this is our last chance to bring it up before predict_batch fires.
+        from modules.timesfm_launcher import ensure_timesfm_running
+        ensure_timesfm_running()
+
         from modules.predictor import predict_batch
         symbols = get_symbols()
         result = predict_batch(symbols)
