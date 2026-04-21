@@ -30,6 +30,7 @@ Call `get_scheduler_status` to retrieve the full watchlist. Extract all symbols.
 
 - If the response does not contain a watchlist or is empty: call `get_watchlist` as a fallback. Document the discrepancy.
 - Deduplicate and uppercase all symbols.
+- Also extract `SPECIAL_INTEREST[] = response["watchlist"].get("special_interest") or []`. This is a (possibly empty) subset of `MASTER_SYMBOLS` flagged for the deep-dive section (Section 6.8). Older installs may not have the field — default to `[]`. Do NOT treat special-interest symbols differently in Sections 2-6; they ride the same batch pipeline and still appear in the signals table / OHLCV / main trade setups.
 
 Store the canonical list as `MASTER_SYMBOLS[]` with `N = len(MASTER_SYMBOLS)`.
 
@@ -378,6 +379,34 @@ Adopt the persona of a **Senior Vietnamese Stock Trader with 20+ years of experi
 
 Generate 1-5 trade setups. Only include setups where conviction >= 5/10.
 
+**Candidate scanning (MANDATORY — do NOT restrict to top 10):**
+
+Scan ALL symbols in the merged output (full `SYMBOLS_DATA`, not just the
+top_k from `rank_watchlist`). High composite score does NOT mean better
+setup — composite score (`modules/scoring.py`) measures "current signal
+strength" (RSI extremes, MACD cross, Pred confident, Vol breakout), while
+setup score (`compute_trade_setup_metrics`) measures "trade idea quality"
+(valid R:R + direction alignment with 1-2 strong signals).
+
+A rank-27 name with one strong signal (e.g. STRONG_INFLOW chain + clean
+S/R) can easily produce a 7/10 setup — see TCX in the 2026-04-20 run.
+Don't skip names just because composite is low.
+
+Suggested scan order (efficient):
+1. For each of N symbols in SYMBOLS_DATA: glance at 5d price action from
+   OHLCV (or `bundle.raw.close` vs recent range) — is there a breakout,
+   pullback, or consolidation near S/R?
+2. Check if ANY single signal is strong: FF ∈ {STRONG_INFLOW,
+   STRONG_OUTFLOW}, Vol ∈ {BULLISH, STRONG_BULLISH, BEARISH,
+   STRONG_BEARISH}, `pred_confidence >= 60`, RSI < 35 or > 65.
+3. Shortlist 6-10 candidates with clean S/R + at least one strong signal
+   aligning with the trade direction you'd pick.
+4. From shortlist, run judgment phase → validation phase → keep valid
+   ones → sort by `adjusted_score` → output top 1-5.
+
+Do NOT use composite score as a filter. Use it only as a *tie-breaker*
+when two candidates have identical setup scores.
+
 **Full setup schema** (all fields required — see v2 Step 9 for complete details):
 ```
 symbol, direction, type, timeframe, entry, entry_type, entry_note,
@@ -414,6 +443,103 @@ TimesFM: DIRECTION (XX.X%), Khoi ngoai: LABEL (Xd, room XX.X%), Vol: LABEL (X.XX
 
 Sort by score descending. Store as `TRADE_SETUPS[]`.
 
+### 6.8 — Special Interest deep-dive enrichment (v2 Step 9.5)
+
+Only run this step when `SPECIAL_INTEREST` from Section 1.2 is non-empty.
+For each symbol `s` in `SPECIAL_INTEREST`:
+
+**Step 0 — Cache check (skip API + web if fresh):**
+Call `get_special_interest_cache(symbol=s, max_age_hours=24)`. If `hit=true`, take `bundle.fundamental` and `bundle.related_news` directly and skip to Step 5 (trade setup). If `hit=false`, continue with Steps 1-4.
+
+**Step 1 — Reuse ranking bundle.** Use the bundle already fetched in Section 6.1 (`rank_watchlist` output) for technicals/prediction. Special-interest symbols are guaranteed in the main watchlist (subset invariant).
+
+**Step 2 — API fundamentals:**
+- `fetch_company_info(symbol=s)` → `industry`, `company_profile` / `business_summary`, `charter_capital` / `market_cap`.
+- `fetch_financial_report(symbol=s, report="income", period="quarter")` → latest 4 rows (revenue, operating_profit, net_income).
+
+**Step 3 — Per-symbol news from already-selected pool:** Filter `NEWS_DATA` (Section 6.3) where `item.symbol === s || item.matched_symbol === s`; cap 5.
+
+**Step 4 — Web fallback for empty fields.** If ANY of the fields below are empty/missing after Steps 2-3, use the built-in `WebSearch` tool (Anthropic) to fill them. Track filled sources in `fundamental.source_notes[]` (a list of strings describing where each field came from, e.g. `"industry: API"`, `"quarters: web (vietstock)"`).
+
+| Missing field | WebSearch query template | Extract |
+|---|---|---|
+| `industry` or `business_summary` | `"{symbol} Việt Nam ngành nghề kinh doanh công ty"` | ngành chính + 1 câu mô tả. Limit the answer to plain text — do not embed raw URLs in the narrative. |
+| `market_cap_bn_vnd` | `"{symbol} vốn hóa thị trường tỷ VND 2026"` | con số trong tỷ VND, hoặc null nếu không chắc chắn |
+| `recent_quarters` (all empty) | `"{symbol} doanh thu lợi nhuận sau thuế quý gần nhất 2026 2025"` | up to 4 quarterly rows; skip quarters where the source is uncertain |
+| `related_news` (zero items from pool) | `"{symbol} cổ phiếu tin tức mới nhất 2026"` | up to 5 headlines; must be from reputable VN sources (cafef, vneconomy, vietstock, ndh, nguoiduatin, etc.); include `url`, `source_site`, `title`, `published_at` (best-effort format DD/MM/YYYY), `summary` (1-2 sentences from the search result snippet) |
+
+Rules for `WebSearch` use:
+- Prefer Vietnamese sources; reject content in English unless the company is only covered in English.
+- Never invent data — if the web result is ambiguous, leave the field null and note `"<field>: not found"` in `source_notes`.
+- Cap total `WebSearch` calls per symbol at 4 (one per missing field category). If a single search returns enough to fill multiple fields, reuse it.
+- When a result has a concrete URL, include it in `related_news[i].url`. For `fundamental` fields (industry / summary / quarters / market_cap), URLs do NOT need to be embedded in the narrative — they can live in `source_notes` as `"industry: web — <url>"` for traceability.
+
+**Step 5 — Cache write.** After Steps 2-4 complete, call:
+```
+save_special_interest_cache(
+  symbol=s,
+  bundle_json=json.dumps({
+    "fundamental": { industry, market_cap_bn_vnd, business_summary, recent_quarters, source_notes },
+    "related_news": [ ... ]
+  })
+)
+```
+This avoids re-hitting API + web for the next 24 hours. Skip this call if Step 0 was a cache hit.
+
+**Step 6 — Trade setup (no score gate).** Claude picks `direction`, `entry`, `sl`, `tp1`, `tp2`, `base_conviction` using the same S/R judgment as Section 6.7. Call `compute_trade_setup_metrics(..., allow_low_score=True)`. Even if `adjusted_score < 5`, the tool returns `valid: true` with `position_pct = 0` and `low_score_override: true` — surface it as an informational card. R:R and SHORT-gate rejections still apply.
+
+**Step 7 — Narrative (8-12 Vietnamese sentences, target 10):** distribution
+- 2 sentences — technical (RSI/MACD + FF + Vol summary)
+- 2 sentences — prediction (TimesFM direction + 5d target + confidence)
+- 2 sentences — fundamental (ngành + doanh thu/LNST quý gần nhất + xu hướng)
+- 2 sentences — news (điểm nhấn 14 ngày gần nhất)
+- 2 sentences — thesis (entry rationale + risk)
+
+Accumulate into `SPECIAL_INTEREST_DATA[]` using the schema in §6.8.1 below. The array is passed through to the HTML generator (Section 7). When empty, the deep-dive section is hidden.
+
+#### 6.8.1 — `SPECIAL_INTEREST_DATA` schema (per entry)
+
+```json
+{
+  "symbol": "FPT",
+  "date": "YYYY-MM-DD",
+  "close": 145300,
+  "score": 72.5,                    // bundle.derived.score
+  "narrative": "FPT duy tri...",    // 8-12 Vietnamese sentences
+  "fundamental": {
+    "industry": "Cong nghe thong tin",
+    "market_cap_bn_vnd": 225400,
+    "business_summary": "FPT la tap doan...",
+    "recent_quarters": [
+      { "quarter": "Q4/2025", "revenue_bn": 16800, "operating_profit_bn": 2350, "net_income_bn": 1820 }
+      /* ...up to 4 rows... */
+    ],
+    "source_notes": [
+      "industry: API",
+      "quarters: web — https://vietstock.vn/..."
+    ]
+  },
+  "prediction":  { "direction": "BULLISH", "confidence": 68.5, "target_5d": 148900, "change_pct": 2.48 },
+  "technicals":  { "rsi_value": 58.3, "rsi_label": "NEUTRAL", "macd_label": "BULLISH_CROSS", "ff_label": "INFLOW", "vol_label": "BULLISH" },
+  "trade_setup": {
+    "direction": "LONG",
+    "entry": 144500, "sl": 141000, "tp1": 149500, "tp2": 153000,
+    "rr": "1:1.4",
+    "score": 7,                 // base_conviction from Claude
+    "adjusted_score": 8,        // from tool
+    "position_pct": 5,          // 0 if low_score_override active
+    "conviction_notes": [ "..." ],
+    "valid": true,
+    "low_score_override": false,
+    "reasoning": "RSI pha 50..."
+  },
+  "related_news": [
+    { "title": "...", "source_site": "cafef", "url": "...", "published_at": "DD/MM/YYYY HH:MM", "summary": "..." }
+    /* ...up to 5 rows... */
+  ]
+}
+```
+
 ---
 
 ## SECTION 7 — HTML GENERATION & FILE SAVE
@@ -429,6 +555,7 @@ Verify that all data variables are populated:
 - [ ] `TECHNICAL_SUMMARY` — non-empty Vietnamese string
 - [ ] `COMBINED_INSIGHTS` — non-empty Vietnamese string
 - [ ] `TRADE_SETUPS` — array (empty `[]` is valid)
+- [ ] `SPECIAL_INTEREST_DATA` — array (empty `[]` is valid; hides the bottom section)
 - [ ] `DASHBOARD_DATE` — derived from consensus date, formatted as `"DD/MM/YYYY"`
 
 ### 7.2 Generate HTML
@@ -473,8 +600,13 @@ These are the actual MCP tool names from `server.py`. Use these exact names.
 | `get_dashboard_bundle(symbol)` | Per-symbol bundle with cleaned data + score 0-100 + conflicts | Section 4 (CHECK 2/3/5), Section 6.1 (called via `rank_watchlist`) |
 | `rank_watchlist(top_k)` | Score + sort full watchlist; returns top K + cross-agent conflicts | Section 6.1 |
 | `select_news_for_dashboard(limit)` | Apply recency + source diversity filters; format DD/MM/YYYY | Section 6.3 |
-| `compute_trade_setup_metrics(...)` | Validate trade setup + R:R + conviction adjustments + position bracket | Section 6.7 (Trade Setups) |
+| `compute_trade_setup_metrics(..., allow_low_score=False)` | Validate trade setup + R:R + conviction adjustments + position bracket. Set `allow_low_score=True` in Section 6.8 to keep setups with adjusted_score<5 as informational cards | Section 6.7 (main Trade Setups, default False), Section 6.8 (Special Interest, True) |
 | `compute_score_only(signal_data)` | Score a hypothetical signal dict (no DB lookup) | What-if analysis only |
+| `fetch_company_info(symbol)` | Company overview (industry, capital, profile) | Section 6.8 (Special Interest) |
+| `fetch_financial_report(symbol, report, period)` | Balance / income / cashflow statements | Section 6.8 (Special Interest, `report="income", period="quarter"`) |
+| `get_special_interest_cache(symbol, max_age_hours=24)` | Read cached deep-dive bundle (hit=true skips API + WebSearch) | Section 6.8 Step 0 |
+| `save_special_interest_cache(symbol, bundle_json)` | Persist bundle to 24h cache after API + WebSearch assembly | Section 6.8 Step 5 |
+| `WebSearch(query)` (Anthropic built-in) | Fallback for empty API fields | Section 6.8 Step 4 (industry / quarters / news) |
 | `query_db(query)` | Read-only SQL query (rare; prefer typed tools above) | — |
 | `send_telegram(message)` | Send to Telegram (user-triggered only) | NOT auto-called |
 

@@ -33,7 +33,8 @@ Generate the AIMTS daily stock market dashboard as a self-contained HTML file. F
 Call `get_scheduler_status` with `limit=10`.
 
 Parse the JSON response. Extract:
-- **symbols_list** — `[item["symbol"] for item in response["watchlist"]]`
+- **symbols_list** — `response["watchlist"]["symbols"]`
+- **special_interest_list** — `response["watchlist"].get("special_interest") or []` (subset of `symbols_list`; powers the deep-dive section in Step 9.5)
 - **last_run** — first entry of `response["recent_runs"]` (if list is non-empty), else `null`
   - `last_run_time`: `recent_runs[0]["run_at_ict"]` formatted as `DD/MM/YYYY HH:MM ICT`
   - `symbols_success`: `recent_runs[0]["symbols_success"]`
@@ -285,7 +286,7 @@ For each candidate symbol, decide:
 
 | Field | What to pick | How |
 |---|---|---|
-| `symbol` | one from `SYMBOLS_DATA` | composite score + your read of S/R |
+| `symbol` | one from `SYMBOLS_DATA` | scan ALL symbols — your read of S/R + at least one strong signal (FF/Vol/Pred). Do NOT filter by composite score (see note below). |
 | `direction` | `"LONG"` or `"SHORT"` | RSI/MACD/Pred posture + price action |
 | `type` | `"SWING"` (3-5 trading days) or `"POSITIONAL"` (2-4 weeks) | timeframe of thesis |
 | `timeframe` | Vietnamese e.g. `"3-5 ngày"`, `"2-4 tuần"` | matches `type` |
@@ -295,6 +296,8 @@ For each candidate symbol, decide:
 | `tp1` | number | Conservative target — usually next S/R |
 | `tp2` | number | Ambitious target — must be beyond tp1 in same direction |
 | `base_conviction` | INTEGER 1-10 | your raw read BEFORE Pred/FF/Vol adjustments. Be honest — adjustments will add/subtract |
+
+> **Do not filter candidates by composite score.** A low-ranked symbol with one strong signal and clean S/R can produce a higher setup score (1-10) than a top-10 symbol with bad R:R. Composite score measures signal strength now; setup score measures trade-idea quality — different metrics. Scan the full watchlist.
 
 You ALSO write the narrative fields (`entry_note`, `reasoning`, `invalidation`,
 `technicals`, `prediction`, `fundamentals`) — these stay fully in your hands;
@@ -368,6 +371,113 @@ Sort setups by `score` descending. Store as `TRADE_SETUPS`.
 
 ---
 
+## STEP 9.5 — Special Interest deep-dive (conditional)
+
+If `special_interest_list` from STEP 1 is empty, set `SPECIAL_INTEREST_DATA = []` and skip this step entirely.
+
+Otherwise, for each symbol `s` in `special_interest_list` (iterate in user's priority order):
+
+1. **Reuse the bundle for `s`** from the Step 3 `rank_watchlist` output (technicals, prediction, FF, Vol, score already there — no re-fetch needed). Special-interest symbols are guaranteed to be in the main watchlist (subset invariant enforced by `modules/watchlist.py`).
+
+2. **Cache check (skip API + web if fresh):** call `get_special_interest_cache(symbol=s, max_age_hours=24)`. If `hit=true`, use the returned `bundle.fundamental` and `bundle.related_news` directly and jump to step 6 (trade setup). If `hit=false`, continue with steps 3-5 to rebuild the bundle.
+
+3. **API fundamentals:**
+   - `fetch_company_info(symbol=s)` → `industry`, `company_profile` / `business_summary`, `charter_capital` / `market_cap`
+   - `fetch_financial_report(symbol=s, report="income", period="quarter")` → latest 4 rows (quarter, revenue, operating_profit, net_income) — convert to billions VND for readability.
+   - **Per-symbol news** from the already-selected `NEWS_DATA` pool (Step 5): filter where `item.symbol === s || item.matched_symbol === s`, cap 5. Do NOT call `search_news` again.
+
+4. **Web fallback for empty fields.** If ANY field below is empty/missing after step 3, use the built-in `WebSearch` tool (Anthropic) to fill them. Track the source of each field in `fundamental.source_notes[]` (list of strings like `"industry: API"` or `"quarters: web — <url>"`).
+
+   | Missing field | `WebSearch` query template | Extract |
+   |---|---|---|
+   | `industry` or `business_summary` | `"{symbol} Việt Nam ngành nghề kinh doanh công ty"` | Ngành chính + 1 câu mô tả. |
+   | `market_cap_bn_vnd` | `"{symbol} vốn hóa thị trường tỷ VND 2026"` | Số trong tỷ VND, hoặc null nếu không chắc chắn. |
+   | `recent_quarters` (toàn bộ empty) | `"{symbol} doanh thu lợi nhuận sau thuế quý gần nhất 2026 2025"` | Tối đa 4 row; bỏ qua quarter không chắc nguồn. |
+   | `related_news` (zero items từ pool) | `"{symbol} cổ phiếu tin tức mới nhất 2026"` | Tối đa 5 tin từ cafef / vneconomy / vietstock / ndh… với `url`, `source_site`, `title`, `published_at` (best-effort DD/MM/YYYY), `summary` 1-2 câu. |
+
+   Rules:
+   - Ưu tiên nguồn tiếng Việt. Không chế dữ liệu — field chưa chắc chắn → để null + ghi `"<field>: not found"` trong `source_notes`.
+   - Cap 4 `WebSearch` calls / symbol. Nếu 1 search đã có đủ để fill nhiều field → reuse.
+   - URL của news phải chuẩn và dẫn về nguồn chính (không phải Google result page).
+
+5. **Cache write.** Sau khi hoàn tất steps 3-4:
+   ```
+   save_special_interest_cache(
+     symbol=s,
+     bundle_json=JSON.stringify({
+       fundamental: { industry, market_cap_bn_vnd, business_summary, recent_quarters, source_notes },
+       related_news: [ ... ]
+     })
+   )
+   ```
+   Skip this call if step 2 was a cache hit (data was already cached).
+
+6. **Trade setup without score gate**: pick `direction`, `entry`, `sl`, `tp1`, `tp2`, `base_conviction` using the same S/R + price-action rules as Step 9. Then call:
+   ```
+   compute_trade_setup_metrics(
+     symbol=s, direction=..., entry=..., sl=..., tp1=..., tp2=...,
+     base_conviction=..., pred_direction=..., pred_confidence=...,
+     ff_label=..., ff_relative_mag=..., vol_label=..., vol_ratio_20d=...,
+     rsi_value=..., rsi_label=..., macd_label=...,
+     news_negative_count=<count of NEGATIVE-sentiment items in related_news>,
+     allow_low_score=True,     # <-- THE KEY DIFFERENCE vs. Step 9
+   )
+   ```
+   - `valid=false` → discard the candidate (R:R or SHORT gate failed — low score alone does NOT fail anymore).
+   - `valid=true` → take returned `rr`, `adjusted_score`, `position_pct`, `conviction_notes`. When `low_score_override=true`, surface as informational card (not a real signal).
+
+7. **Narrative — 8-12 Vietnamese sentences (target 10)**: compose a single paragraph with this sentence distribution (±2 sentences tolerance):
+   - 2 sentences — **technical**: RSI/MACD pose + FF streak + Volume ratio commentary
+   - 2 sentences — **prediction**: TimesFM direction + 5d target + confidence (skip if prediction is null)
+   - 2 sentences — **fundamental**: industry + latest-quarter revenue/profit trend + any notable YoY shift
+   - 2 sentences — **news**: what happened in the last 14 days (use `related_news` — skip if empty)
+   - 2 sentences — **thesis**: entry rationale tying everything together + primary risk / invalidation
+
+   Preserve ticker symbols and technical abbreviations in English within the Vietnamese text (RSI, MACD, TimesFM, FF, SL, TP1, R:R).
+
+8. Accumulate into `SPECIAL_INTEREST_DATA` using the schema below.
+
+**`SPECIAL_INTEREST_DATA` schema (per entry):**
+```js
+{
+  symbol:      "FPT",
+  date:        "2026-04-20",
+  close:       145300,
+  score:       72.5,                   // from bundle.derived.score
+  narrative:   "FPT duy trì...",       // 8-12 Vietnamese sentences
+  fundamental: {
+    industry:           "Công nghệ thông tin",
+    market_cap_bn_vnd:  225400,         // optional; null if unknown
+    business_summary:   "FPT là tập đoàn...",
+    recent_quarters: [
+      { quarter: "Q4/2025", revenue_bn: 16800, operating_profit_bn: 2350, net_income_bn: 1820 },
+      // ...up to 4 rows, newest first
+    ],
+    source_notes: [                      // per-field provenance (API vs web)
+      "industry: API",
+      "quarters: web — https://vietstock.vn/..."
+    ]
+  },
+  prediction: { direction, confidence, target_5d, change_pct },  // null fields OK
+  technicals: { rsi_value, rsi_label, macd_label, ff_label, vol_label },
+  trade_setup: {
+    direction, entry, sl, tp1, tp2, rr,
+    score:              7,               // base_conviction picked by Claude
+    adjusted_score:     8,               // from tool
+    position_pct:       5,               // 0 when low_score_override active
+    conviction_notes:   [ "..." ],
+    valid:              true,
+    low_score_override: false,
+    reasoning:          "RSI phá 50..." // 1-2 Vietnamese sentences
+  },
+  related_news: [
+    { title, source_site, url, published_at, summary },           // up to 5
+  ]
+}
+```
+
+---
+
 ## PRE-STEP 10 CHECKLIST
 
 Before generating HTML, verify that all of these are populated (non-null, non-empty unless explicitly allowed):
@@ -381,6 +491,7 @@ Before generating HTML, verify that all of these are populated (non-null, non-em
 - [ ] `TECHNICAL_SUMMARY` — non-empty Vietnamese string
 - [ ] `COMBINED_INSIGHTS` — non-empty Vietnamese string
 - [ ] `TRADE_SETUPS` — array (empty array `[]` is valid)
+- [ ] `SPECIAL_INTEREST_DATA` — array (empty array `[]` is valid; when empty the whole section is hidden)
 - [ ] `DASHBOARD_DATE` — derived from `SYMBOLS_DATA[0].date`, reformatted as `"DD/MM/YYYY"`
 - [ ] `pred_direction` values — each is `null` (service down, valid) or one of `"BULLISH"` / `"BEARISH"` / `"NEUTRAL"`
 - [ ] If any `pred_direction` is non-null, `pred_confidence` must be a number 0–100
@@ -590,6 +701,21 @@ const DASHBOARD_DATE = "07/04/2026";
     .sig-bearish-cross { background: #fecaca; color: #991b1b; }
     .sig-error         { background: #f1f5f9; color: #94a3b8; font-style: italic; }
 
+    /* Muted neutral glyph (replaces "Trung tính" / "Chưa xác nhận" to declutter the table) */
+    .sig-muted { color: #cbd5e1; font-weight: 600; font-size: 13px; display: inline-block; min-width: 18px; text-align: center; }
+
+    /* Row dimming when every signal column is neutral/missing */
+    tr.row-all-neutral td { opacity: 0.65; }
+    tr.row-all-neutral:hover td { opacity: 1; }
+
+    /* Table legend block below the signals table */
+    .table-legend { margin-top: 16px; padding: 12px 14px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; font-size: 11px; color: #64748b; line-height: 1.6; }
+    .legend-glyph-row { margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px dashed #e2e8f0; }
+    .legend-glyph-row .sig-muted { margin-right: 6px; font-size: 14px; }
+    .legend-indicators { list-style: none; padding-left: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 4px 18px; }
+    .legend-indicators li { padding: 2px 0; }
+    .legend-indicators strong { color: #334155; font-weight: 600; }
+
     /* Positive/negative number coloring */
     .num-positive { color: #16a34a; font-weight: 600; }
     .num-negative { color: #dc2626; font-weight: 600; }
@@ -697,6 +823,37 @@ const DASHBOARD_DATE = "07/04/2026";
     .reasoning-tech, .reasoning-fund { font-size: 12px; color: #64748b; margin-bottom: 4px; }
     .reasoning-text { margin-top: 6px; }
     .setup-invalidation { font-size: 12px; color: #b91c1c; background: #fff1f2; border-radius: 4px; padding: 6px 10px; }
+
+    /* Special Interest deep-dive */
+    .special-intro { font-size: 12px; color: #64748b; margin-bottom: 16px; line-height: 1.6; }
+    .special-grid { display: flex; flex-direction: column; gap: 20px; }
+    .special-symbol-card { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px; padding: 18px 22px; }
+    .special-header { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+    .special-sym { font-size: 18px; font-weight: 700; color: #1e40af; }
+    .special-close { font-size: 12px; color: #64748b; font-variant-numeric: tabular-nums; }
+    .special-score-chip { margin-left: auto; padding: 3px 10px; border-radius: 999px; background: #e0e7ff; color: #3730a3; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .special-narrative { font-size: 14px; color: #1e293b; line-height: 1.75; margin-bottom: 14px; }
+    .special-fundamental-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px; }
+    @media (max-width: 720px) { .special-fundamental-grid { grid-template-columns: 1fr; } }
+    .special-fund-block { background: white; border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px 12px; }
+    .special-fund-block h4 { font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 6px; }
+    .special-fund-block p { font-size: 12px; color: #1e293b; line-height: 1.5; }
+    .special-fund-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .special-fund-table th, .special-fund-table td { padding: 4px 6px; border-bottom: 1px solid #f1f5f9; text-align: right; }
+    .special-fund-table th:first-child, .special-fund-table td:first-child { text-align: left; }
+    .special-fund-table th { color: #64748b; font-weight: 600; }
+    .special-fund-table td { font-variant-numeric: tabular-nums; }
+    .special-setup-wrapper { margin-bottom: 14px; }
+    .special-setup-wrapper .setup-card { background: white; }
+    .low-score-chip { display: inline-block; padding: 3px 10px; border-radius: 999px; background: #fef3c7; color: #92400e; font-size: 11px; font-weight: 700; margin-left: 8px; }
+    .special-news-list { display: flex; flex-direction: column; gap: 0; border-top: 1px solid #dbeafe; padding-top: 10px; }
+    .special-news-list h4 { font-size: 12px; color: #64748b; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.5px; }
+    .special-news-item { padding: 8px 0; border-bottom: 1px solid #f1f5f9; }
+    .special-news-item:last-child { border-bottom: none; }
+    .special-news-item a { color: #1e40af; text-decoration: none; font-weight: 600; font-size: 12px; }
+    .special-news-item a:hover { text-decoration: underline; }
+    .special-news-meta { font-size: 10px; color: #94a3b8; margin-top: 2px; }
+    .special-news-empty { font-size: 12px; color: #94a3b8; font-style: italic; }
   </style>
 </head>
 <body>
@@ -754,6 +911,19 @@ const DASHBOARD_DATE = "07/04/2026";
           </thead>
           <tbody id="signals-tbody"></tbody>
         </table>
+      </div>
+      <div class="table-legend">
+        <div class="legend-glyph-row">
+          <span class="sig-muted">—</span>
+          <strong>= Trung tính / Chưa xác nhận.</strong> Để bảng dễ đọc, các tín hiệu trung tính hoặc chưa xác nhận được hiển thị bằng dấu gạch ngang màu xám thay cho chữ. Dòng có toàn bộ 5 chỉ số đều trung tính sẽ được làm mờ nhẹ.
+        </div>
+        <ul class="legend-indicators">
+          <li><strong>RSI (14):</strong> chỉ số sức mạnh tương đối 14 phiên. &gt;70 = quá mua, &lt;30 = quá bán.</li>
+          <li><strong>MACD (12,26,9):</strong> động lượng xu hướng. Cắt lên = tín hiệu tăng, cắt xuống = tín hiệu giảm.</li>
+          <li><strong>Khối Ngoại:</strong> dòng tiền nhà đầu tư nước ngoài (mua ròng / bán ròng) kèm độ dài chuỗi và cường độ vs 20 phiên.</li>
+          <li><strong>Khối Lượng:</strong> so sánh volume phiên vs trung bình 20 ngày (≥1.5x = có lực, ≥2.0x = đột biến).</li>
+          <li><strong>Dự báo Time Series:</strong> mô hình TimesFM dự đoán giá 5 phiên tới + độ tin cậy + % thay đổi.</li>
+        </ul>
       </div>
     </div>
   </div>
@@ -828,6 +998,20 @@ const DASHBOARD_DATE = "07/04/2026";
     </div>
   </div>
 
+  <!-- SPECIAL INTEREST DEEP-DIVE -->
+  <div class="section" id="special-interest-section" style="display:none;">
+    <div class="section-header">
+      <span>⭐</span>
+      <span class="section-title">Phân tích chuyên sâu (Special Interest)</span>
+    </div>
+    <div class="section-body">
+      <div class="special-intro">
+        Các mã được đánh dấu ưu tiên theo dõi. Nội dung gồm tổng hợp kỹ thuật, thông tin cơ bản, dự báo TimesFM, tin tức liên quan, và thiết lập giao dịch tham khảo (được hiển thị dù điểm thấp — đánh dấu "Điểm thấp" là chỉ báo tham khảo, không phải khuyến nghị).
+      </div>
+      <div class="special-grid" id="special-grid"></div>
+    </div>
+  </div>
+
   <div class="footer">AIMTS · Tạo lúc <span id="gen-time"></span></div>
 </div>
 
@@ -843,6 +1027,7 @@ const NEWS_SENTIMENT = ``;
 const TECHNICAL_SUMMARY = ``;
 const COMBINED_INSIGHTS = ``;
 const TRADE_SETUPS = [ /* fill in */ ];
+const SPECIAL_INTEREST_DATA = [ /* fill in — empty array keeps the section hidden */ ];
 const DASHBOARD_DATE = "";
 
 // ═══════════════════════════════════════════════════════════════
@@ -930,47 +1115,63 @@ function renderHeader() {
 
 function renderTable() {
   const tbody = document.getElementById("signals-tbody");
+  const MUTED = '<span class="sig-muted">\u2014</span>';
+  const isNeutralSignal = v => v == null || v === "" || v === "NEUTRAL" || v === "N/A";
+  const chipOrMuted = (label, cssMap, viMap) => {
+    if (isNeutralSignal(label)) return MUTED;
+    const css = cssMap[label] || "sig-neutral";
+    const vi  = viMap[label] || label;
+    return `<span class="sig ${css}">${vi}</span>`;
+  };
   SYMBOLS_DATA.forEach((row, i) => {
     const tr = document.createElement("tr");
     if (row.error) {
       tr.innerHTML = `<td>${i+1}</td><td class="sym">${row.symbol}</td><td colspan="16"><span class="sig sig-error">Không có dữ liệu</span></td>`;
     } else {
-      const rCss = SIG_CSS[row.rsi_label]  || "sig-neutral";
-      const mCss = SIG_CSS[row.macd_label] || "sig-neutral";
-      const rLbl = SIG_VI[row.rsi_label]   || row.rsi_label;
-      const mLbl = SIG_VI[row.macd_label]  || row.macd_label;
-      const ffCss = row.ff_label ? (FF_CSS[row.ff_label] || "sig-ff-neutral") : "sig-ff-neutral";
-      const ffLbl = row.ff_label ? (FF_VI[row.ff_label] || row.ff_label) : "\u2014";
-      const ffStreak = row.ff_streak != null ? (row.ff_streak > 0 ? "+" : "") + row.ff_streak + "d" : "\u2014";
-      const ffMag = row.ff_relative_mag != null ? row.ff_relative_mag.toFixed(2) + "x" : "\u2014";
+      // Tag row if every signal column is neutral/missing — visually de-emphasized
+      const allNeutral =
+        isNeutralSignal(row.rsi_label) &&
+        isNeutralSignal(row.macd_label) &&
+        isNeutralSignal(row.ff_label) &&
+        isNeutralSignal(row.vol_label) &&
+        isNeutralSignal(row.pred_direction);
+      if (allNeutral) tr.classList.add("row-all-neutral");
+
+      const rsiChip = chipOrMuted(row.rsi_label, SIG_CSS, SIG_VI);
+      const macdChip = chipOrMuted(row.macd_label, SIG_CSS, SIG_VI);
+      const ffChip  = chipOrMuted(row.ff_label, FF_CSS, FF_VI);
+      const volChip = chipOrMuted(row.vol_label, VOL_CSS, VOL_VI);
+      // Prediction: null (service offline) keeps the italic N/A chip to stay distinct from "NEUTRAL"
+      const predChip = row.pred_direction == null
+        ? '<span class="sig sig-ai-na">N/A</span>'
+        : chipOrMuted(row.pred_direction, PRED_CSS, PRED_VI);
+
+      const ffStreak = row.ff_streak != null ? (row.ff_streak > 0 ? "+" : "") + row.ff_streak + "d" : MUTED;
+      const ffMag = row.ff_relative_mag != null ? row.ff_relative_mag.toFixed(2) + "x" : MUTED;
       const ffMagCls = row.ff_relative_mag != null && row.ff_relative_mag > 2.0 ? "num-negative" : "";
-      const vCss = row.vol_label ? (VOL_CSS[row.vol_label] || "sig-vol-neutral") : "sig-vol-neutral";
-      const vLbl = row.vol_label ? (VOL_VI[row.vol_label] || row.vol_label) : "\u2014";
-      const vRatio = row.vol_ratio_20d != null ? row.vol_ratio_20d.toFixed(2) + "x" : "\u2014";
+      const vRatio = row.vol_ratio_20d != null ? row.vol_ratio_20d.toFixed(2) + "x" : MUTED;
       const vRatioCls = row.vol_ratio_20d != null && row.vol_ratio_20d >= 2.0 ? "num-positive" : "";
-      const vStreak = row.vol_streak != null ? (row.vol_streak > 0 ? "+" : "") + row.vol_streak + "d" : "\u2014";
-      const pCss = row.pred_direction ? (PRED_CSS[row.pred_direction] || "sig-ai-neutral") : "sig-ai-na";
-      const pLbl = row.pred_direction ? (PRED_VI[row.pred_direction] || row.pred_direction) : "N/A";
-      const pConf = row.pred_confidence != null ? row.pred_confidence.toFixed(1) + "%" : "—";
+      const vStreak = row.vol_streak != null ? (row.vol_streak > 0 ? "+" : "") + row.vol_streak + "d" : MUTED;
+      const pConf = row.pred_confidence != null ? row.pred_confidence.toFixed(1) + "%" : MUTED;
       tr.innerHTML = `
         <td>${i+1}</td>
         <td class="sym">${row.symbol}</td>
         <td>${row.date}</td>
         <td class="num">${row.close.toLocaleString("vi-VN")}</td>
         <td class="num">${row.rsi_value.toFixed(2)}</td>
-        <td><span class="sig ${rCss}">${rLbl}</span></td>
+        <td>${rsiChip}</td>
         <td class="num">${row.macd_value.toFixed(4)}</td>
-        <td><span class="sig ${mCss}">${mLbl}</span></td>
-        <td><span class="sig ${ffCss}">${ffLbl}</span></td>
+        <td>${macdChip}</td>
+        <td>${ffChip}</td>
         <td class="num">${ffStreak}</td>
         <td class="num ${ffMagCls}">${ffMag}</td>
-        <td><span class="sig ${vCss}">${vLbl}</span></td>
+        <td>${volChip}</td>
         <td class="num ${vRatioCls}">${vRatio}</td>
         <td class="num">${vStreak}</td>
-        <td><span class="sig ${pCss}">${pLbl}</span></td>
+        <td>${predChip}</td>
         <td class="num">${pConf}</td>
-        <td class="num">${row.pred_target_5d != null ? row.pred_target_5d.toLocaleString("vi-VN") : "—"}</td>
-        <td class="num ${row.pred_change_pct != null ? (row.pred_change_pct >= 0 ? "num-positive" : "num-negative") : ""}">${row.pred_change_pct != null ? (row.pred_change_pct >= 0 ? "+" : "") + row.pred_change_pct.toFixed(2) + "%" : "—"}</td>`;
+        <td class="num">${row.pred_target_5d != null ? row.pred_target_5d.toLocaleString("vi-VN") : MUTED}</td>
+        <td class="num ${row.pred_change_pct != null ? (row.pred_change_pct >= 0 ? "num-positive" : "num-negative") : ""}">${row.pred_change_pct != null ? (row.pred_change_pct >= 0 ? "+" : "") + row.pred_change_pct.toFixed(2) + "%" : MUTED}</td>`;
     }
     tbody.appendChild(tr);
   });
@@ -1146,6 +1347,140 @@ function renderSetups() {
   });
 }
 
+function renderSpecialInterest() {
+  const section = document.getElementById("special-interest-section");
+  if (!SPECIAL_INTEREST_DATA || SPECIAL_INTEREST_DATA.length === 0) {
+    section.style.display = "none";
+    return;
+  }
+  section.style.display = "";
+  const grid = document.getElementById("special-grid");
+  const DIR_CSS  = { LONG: "sig-long", SHORT: "sig-short" };
+  const DIR_VI   = { LONG: "MUA", SHORT: "BÁN" };
+  const ENTRY_VI = { market: "Lệnh thị trường", limit: "Lệnh giới hạn", breakout: "Mua khi breakout" };
+  const fmtBn = v => v != null ? v.toLocaleString("vi-VN") + " tỷ" : "—";
+
+  SPECIAL_INTEREST_DATA.forEach(item => {
+    const fd = item.fundamental || {};
+    const ts = item.trade_setup || null;
+    const news = Array.isArray(item.related_news) ? item.related_news : [];
+    const quarters = Array.isArray(fd.recent_quarters) ? fd.recent_quarters : [];
+    const scoreChipTone = item.score >= 60 ? "sig-ff-inflow"
+                         : item.score >= 40 ? "sig-neutral"
+                         : "sig-ff-outflow";
+
+    // Fundamental block
+    const industryLine = fd.industry ? `<p><strong>Ngành:</strong> ${fd.industry}</p>` : "";
+    const capLine = fd.market_cap_bn_vnd != null
+      ? `<p><strong>Vốn hóa:</strong> ${fd.market_cap_bn_vnd.toLocaleString("vi-VN")} tỷ VND</p>`
+      : "";
+    const summaryLine = fd.business_summary
+      ? `<p>${fd.business_summary}</p>`
+      : "";
+    const quarterRows = quarters.map(q => `
+      <tr>
+        <td>${q.quarter || "—"}</td>
+        <td>${fmtBn(q.revenue_bn)}</td>
+        <td>${fmtBn(q.operating_profit_bn)}</td>
+        <td>${fmtBn(q.net_income_bn)}</td>
+      </tr>`).join("");
+    const quarterBlock = quarters.length ? `
+      <table class="special-fund-table">
+        <thead>
+          <tr><th>Quý</th><th>Doanh thu</th><th>LN hoạt động</th><th>LNST</th></tr>
+        </thead>
+        <tbody>${quarterRows}</tbody>
+      </table>` : `<p class="special-news-empty">Không có dữ liệu tài chính gần nhất.</p>`;
+
+    // Trade setup block (reuse setup-card structure; add low-score chip if needed)
+    let setupHtml = "";
+    if (ts && ts.valid) {
+      const scorePct = (ts.adjusted_score || 0) * 10;
+      const fillCls = (ts.adjusted_score || 0) >= 8 ? "score-fill-high"
+                     : (ts.adjusted_score || 0) >= 5 ? "score-fill-medium"
+                     : "score-fill-low";
+      const lowChip = ts.low_score_override
+        ? `<span class="low-score-chip">Điểm thấp — tham khảo</span>` : "";
+      const notes = Array.isArray(ts.conviction_notes) && ts.conviction_notes.length
+        ? `<div class="reasoning-tech">📝 ${ts.conviction_notes.join(" · ")}</div>` : "";
+      setupHtml = `
+        <div class="setup-card">
+          <div class="setup-header">
+            <div class="setup-symbol">${item.symbol}</div>
+            <div class="setup-badges">
+              <span class="sig ${DIR_CSS[ts.direction] || ""}">${DIR_VI[ts.direction] || ts.direction}</span>
+              ${lowChip}
+            </div>
+            <div class="setup-score">
+              <div class="score-bar"><div class="score-fill ${fillCls}" style="width:${scorePct}%"></div></div>
+              <span class="score-label">${ts.adjusted_score ?? ts.score ?? 0}/10</span>
+            </div>
+          </div>
+          <div class="setup-levels">
+            <div class="level-item level-entry">
+              <span class="level-label">Entry</span>
+              <span class="level-value">${ts.entry != null ? ts.entry.toLocaleString("vi-VN") : "—"}</span>
+            </div>
+            <div class="level-item level-sl">
+              <span class="level-label">Stop Loss</span>
+              <span class="level-value">${ts.sl != null ? ts.sl.toLocaleString("vi-VN") : "—"}</span>
+            </div>
+            <div class="level-item level-tp1">
+              <span class="level-label">TP1</span>
+              <span class="level-value">${ts.tp1 != null ? ts.tp1.toLocaleString("vi-VN") : "—"}</span>
+            </div>
+            <div class="level-item level-tp2">
+              <span class="level-label">TP2</span>
+              <span class="level-value">${ts.tp2 != null ? ts.tp2.toLocaleString("vi-VN") : "—"}</span>
+            </div>
+            <div class="level-item level-rr">
+              <span class="level-label">R:R</span>
+              <span class="level-value">${ts.rr || "—"}</span>
+            </div>
+          </div>
+          <div class="setup-meta">
+            <span>💰 ${ts.position_pct}% danh mục</span>
+          </div>
+          ${notes}
+          <div class="reasoning-text">${ts.reasoning || ""}</div>
+        </div>`;
+    }
+
+    // Related news
+    const newsItems = news.map(n => `
+      <div class="special-news-item">
+        <a href="${n.url}" target="_blank" rel="noopener">${n.title}</a>
+        <div class="special-news-meta">${n.source_site} · ${n.published_at}</div>
+      </div>`).join("");
+    const newsBlock = news.length
+      ? `<div class="special-news-list"><h4>Tin liên quan</h4>${newsItems}</div>`
+      : `<div class="special-news-list"><h4>Tin liên quan</h4><div class="special-news-empty">Không có tin liên quan trong 14 ngày gần nhất.</div></div>`;
+
+    const card = document.createElement("article");
+    card.className = "special-symbol-card";
+    card.innerHTML = `
+      <header class="special-header">
+        <span class="special-sym">${item.symbol}</span>
+        <span class="special-close">Giá đóng cửa ${item.close != null ? item.close.toLocaleString("vi-VN") : "—"} · ${DASHBOARD_DATE}</span>
+        <span class="special-score-chip ${scoreChipTone}">Điểm ${(item.score ?? 0).toFixed(1)}/100</span>
+      </header>
+      <div class="special-narrative">${item.narrative || ""}</div>
+      <div class="special-fundamental-grid">
+        <div class="special-fund-block">
+          <h4>Thông tin cơ bản</h4>
+          ${industryLine}${capLine}${summaryLine || '<p class="special-news-empty">Chưa có mô tả.</p>'}
+        </div>
+        <div class="special-fund-block">
+          <h4>Kết quả quý gần nhất (tỷ VND)</h4>
+          ${quarterBlock}
+        </div>
+      </div>
+      <div class="special-setup-wrapper">${setupHtml}</div>
+      ${newsBlock}`;
+    grid.appendChild(card);
+  });
+}
+
 function showTopN(n) {
   const total = OHLCV_DATA.length;
   document.querySelectorAll(".chart-card").forEach(card => {
@@ -1190,6 +1525,7 @@ window.onload = function () {
   renderCharts();
   renderNews();
   renderSetups();
+  renderSpecialInterest();
   document.getElementById("ai-summary").textContent = TECHNICAL_SUMMARY;
   document.getElementById("combined-insights").textContent = COMBINED_INSIGHTS;
   document.getElementById("gen-time").textContent = new Date().toLocaleString("vi-VN");
