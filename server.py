@@ -5,7 +5,15 @@ import json
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from logging.handlers import RotatingFileHandler
-from modules.watchlist import add_symbol, remove_symbol, load_watchlist, get_symbols
+from modules.watchlist import (
+    add_symbol,
+    remove_symbol,
+    load_watchlist,
+    get_symbols,
+    get_special_interest,
+    add_special_interest as _add_special_interest,
+    remove_special_interest as _remove_special_interest,
+)
 from modules.eod_job import run_eod_job
 from modules.holiday import get_upcoming_holidays
 from modules.analyst import get_latest_signals, get_latest_price, compute_signals, _price_cache
@@ -76,6 +84,9 @@ from modules.storage import (
     get_cache_status as _get_cache,
     query_db as _query_db,
 )
+# Sprint 5b.5 — dashboard renderer (data-layer split). Claude emits the
+# data dict; the server injects it into renderers/template.html.
+from renderers.render_html import render as _render_dashboard_impl
 
 # ── Logging setup ─────────────────────────────────────────────────────────────
 # Two handlers (defense in depth):
@@ -450,13 +461,134 @@ def remove_from_watchlist(symbol: str) -> str:
     """
     Remove a stock symbol from the watchlist.
 
+    If the symbol was also flagged as special_interest, that flag is
+    cascaded (dropped automatically) to preserve the subset invariant.
+
     Args:
         symbol: Stock ticker to remove, e.g. 'VIC'
 
     Returns:
-        JSON with status ('removed' | 'not_found'), symbol, and current watchlist.
+        JSON with status ('removed' | 'not_found'), symbol, current watchlist,
+        and optional cascaded_from_special_interest flag.
     """
     result = remove_symbol(symbol)
+    return json.dumps(result, ensure_ascii=False)
+
+
+@mcp.tool()
+def add_to_special_interest(symbol: str) -> str:
+    """
+    Flag a watchlist symbol for the deep-dive section at the bottom of
+    the dashboard.
+
+    The symbol must already be in the main watchlist -- use add_to_watchlist
+    first if needed. Special-interest symbols get a ~10-sentence Vietnamese
+    narrative (technical + fundamental + TimesFM + news) plus a trade setup
+    card shown regardless of score (low-score setups are flagged as
+    informational-only rather than hidden).
+
+    Soft cap: 5 symbols (logs a warning above that; still allowed).
+
+    Args:
+        symbol: Stock ticker e.g. 'FPT', 'VCB'
+
+    Returns:
+        JSON with status ('added' | 'already_special' | 'not_in_watchlist'),
+        symbol, and current special_interest list.
+    """
+    result = _add_special_interest(symbol)
+    return json.dumps(result, ensure_ascii=False)
+
+
+@mcp.tool()
+def get_special_interest_cache(symbol: str, max_age_hours: float = 24.0) -> str:
+    """
+    Read cached Special Interest deep-dive bundle for a symbol.
+
+    Orchestrator calls this at the start of v2 Step 9.5 / v4 Section 6.8.
+    Cache hit -> skip both API fetch AND WebSearch fallback for this symbol.
+    Cache miss or expired -> caller must rebuild the bundle from
+    fetch_company_info + fetch_financial_report + WebSearch (for fields the
+    API returns empty), then persist via save_special_interest_cache.
+
+    TTL defaults to 24 hours — tune via max_age_hours if needed.
+
+    Args:
+        symbol: Stock ticker (echoed back in response).
+        max_age_hours: Max cache age in hours. Default 24.
+
+    Returns:
+        JSON {hit: true, symbol, bundle: {fundamental, related_news}} on fresh hit,
+        or {hit: false, symbol} on miss / expired / corrupted cache.
+    """
+    from modules.si_cache import read_cache
+    bundle = read_cache(symbol, max_age_hours=max_age_hours)
+    sym = symbol.upper().strip()
+    if bundle is None:
+        return json.dumps({"hit": False, "symbol": sym}, ensure_ascii=False)
+    return json.dumps(
+        {"hit": True, "symbol": sym, "bundle": bundle},
+        ensure_ascii=False,
+        default=str,
+    )
+
+
+@mcp.tool()
+def save_special_interest_cache(symbol: str, bundle_json: str) -> str:
+    """
+    Persist a Special Interest deep-dive bundle to the 24h cache.
+
+    Call after assembling {fundamental: {...}, related_news: [...]} from
+    API (fetch_company_info + fetch_financial_report) plus any WebSearch
+    fallback. Next dashboard run within 24 hours will skip both.
+
+    Args:
+        symbol: Stock ticker.
+        bundle_json: JSON string with shape
+                     {"fundamental": {...}, "related_news": [...]}.
+                     The cache stores whatever structure you pass — schema
+                     agreement is a contract between orchestrator and
+                     dashboard prompt (see §6.8 / Step 9.5).
+
+    Returns:
+        JSON {status: 'saved', symbol, path} on success, or
+        {status: 'error', error: '...'} on JSON parse failure.
+    """
+    from modules.si_cache import write_cache
+    try:
+        if isinstance(bundle_json, (dict, list)):
+            bundle = bundle_json
+        else:
+            bundle = json.loads(bundle_json)
+    except (TypeError, json.JSONDecodeError) as exc:
+        return json.dumps(
+            {"status": "error", "symbol": symbol.upper(), "error": f"bundle_json parse failed: {exc}"},
+            ensure_ascii=False,
+        )
+    path = write_cache(symbol, bundle)
+    return json.dumps(
+        {"status": "saved", "symbol": symbol.upper(), "path": str(path)},
+        ensure_ascii=False,
+    )
+
+
+@mcp.tool()
+def remove_from_special_interest(symbol: str) -> str:
+    """
+    Unflag a symbol from the deep-dive section.
+
+    Does NOT remove from the main watchlist -- the symbol continues to
+    appear in the signals table, top-10 OHLCV charts, and regular trade
+    setups (subject to the usual score >= 5 gate).
+
+    Args:
+        symbol: Stock ticker to unflag.
+
+    Returns:
+        JSON with status ('removed' | 'not_special'), symbol, and
+        current special_interest list.
+    """
+    result = _remove_special_interest(symbol)
     return json.dumps(result, ensure_ascii=False)
 
 
@@ -652,6 +784,7 @@ def analyze_symbol(symbol: str) -> str:
                 "foreign_pct":  float(latest_ff["foreign_pct"]) if latest_ff.get("foreign_pct") is not None else None,
                 "relative_mag": float(latest_ff["relative_mag"]) if latest_ff.get("relative_mag") is not None else None,
                 "flow_date":    str(latest_ff.get("flow_date", "N/A")),
+                "stale":        bool(latest_ff.get("stale", False)),
             }
     except Exception as ff_exc:
         logger.debug("No foreign flow data for %s: %s", symbol, ff_exc)
@@ -1113,6 +1246,8 @@ def _build_signal_data(symbol: str) -> dict:
     ff_room_pct = None
     ff_foreign_pct = None
     ff_relative_mag = None
+    ff_stale = False
+    ff_date = None
     try:
         ff_rows = get_latest_flow(symbol, days=7)
         if ff_rows:
@@ -1132,6 +1267,8 @@ def _build_signal_data(symbol: str) -> dict:
                 float(latest_ff["relative_mag"])
                 if latest_ff.get("relative_mag") is not None else None
             )
+            ff_stale = bool(latest_ff.get("stale", False))
+            ff_date = str(latest_ff["flow_date"]) if latest_ff.get("flow_date") else None
     except Exception as exc:
         logger.debug("No foreign flow data for %s: %s", symbol, exc)
 
@@ -1188,6 +1325,8 @@ def _build_signal_data(symbol: str) -> dict:
         "ff_room_pct":      _to_float(ff_room_pct),
         "ff_foreign_pct":   _to_float(ff_foreign_pct),
         "ff_relative_mag":  _to_float(ff_relative_mag),
+        "ff_date":          ff_date,
+        "ff_stale":         ff_stale,
         "vol_label":        vol_label,
         "vol_streak":       int(vol_streak) if isinstance(vol_streak, (int, float)) else vol_streak,
         "vol_ratio_20d":    _to_float(vol_ratio_20d),
@@ -1252,6 +1391,8 @@ def _bundle_for_symbol(symbol: str) -> dict:
             "ff_room_pct":      cleaned.get("ff_room_pct"),
             "ff_foreign_pct":   cleaned.get("ff_foreign_pct"),
             "ff_relative_mag":  cleaned.get("ff_relative_mag"),
+            "ff_date":          cleaned.get("ff_date"),
+            "ff_stale":         cleaned.get("ff_stale", False),
             "vol_label":        cleaned.get("vol_label"),
             "vol_streak":       cleaned.get("vol_streak"),
             "vol_ratio_20d":    cleaned.get("vol_ratio_20d"),
@@ -1311,13 +1452,25 @@ def rank_watchlist(top_k: int = 10) -> str:
     cross-agent direction disagreements (CHECK 5 rule 14) — though for this
     single-process tool, the field will always be empty.
 
+    The response also includes `special_interest` (the current list from
+    watchlist.json) so the orchestrator knows which symbols need the
+    deep-dive dashboard section without an extra get_scheduler_status call.
+
     Args:
         top_k: Number of top-ranked symbols to return (default 10).
     """
     symbols = get_symbols()
+    special_interest = get_special_interest()
     if not symbols:
         return json.dumps(
-            {"top_k": top_k, "count": 0, "ranked": [], "errored": [], "cross_agent_conflicts": []},
+            {
+                "top_k": top_k,
+                "count": 0,
+                "ranked": [],
+                "errored": [],
+                "cross_agent_conflicts": [],
+                "special_interest": special_interest,
+            },
             ensure_ascii=False,
         )
 
@@ -1346,6 +1499,7 @@ def rank_watchlist(top_k: int = 10) -> str:
             "ranked":                ranked,
             "errored":               errored,
             "cross_agent_conflicts": cross_agent,
+            "special_interest":      special_interest,
         },
         ensure_ascii=False,
         default=str,
@@ -1445,6 +1599,7 @@ def compute_trade_setup_metrics(
     rsi_label: str = None,
     macd_label: str = None,
     news_negative_count: int = 0,
+    allow_low_score: bool = False,
 ) -> str:
     """
     Validate a trade setup and compute R:R + adjusted conviction + position size.
@@ -1458,7 +1613,8 @@ def compute_trade_setup_metrics(
       - entry == sl, or wrong sign for direction
       - R:R < 1.2
       - SHORT setup fails the gate (RSI > 70, MACD = BEARISH_CROSS, >=1 NEGATIVE news)
-      - adjusted_score < 5 (no qualifying position bracket)
+      - adjusted_score < 5 (no qualifying position bracket) -- UNLESS
+        allow_low_score=True (see below)
 
     Args:
         symbol: Ticker symbol (echoed back in response).
@@ -1471,6 +1627,11 @@ def compute_trade_setup_metrics(
         rsi_value, rsi_label, macd_label: From bundle.raw — for SHORT gate + unconfirmed-vol note.
         news_negative_count: How many recent news for this symbol have NEGATIVE sentiment
                             (Claude classifies; default 0 means SHORT gate fails).
+        allow_low_score: When True (used by the Special Interest deep-dive section),
+                         setups with adjusted_score < 5 still return valid=True (as long
+                         as R:R + level-sign + SHORT-gate pass). position_pct is forced
+                         to 0 and an informational note is added to conviction_notes.
+                         Default False preserves the existing Trade Setups behavior.
     """
     direction = direction.upper()
 
@@ -1489,6 +1650,8 @@ def compute_trade_setup_metrics(
                 "adjusted_score":      None,
                 "position_pct":        None,
                 "conviction_notes":    [],
+                "allow_low_score":     allow_low_score,
+                "low_score_override":  False,
             },
             ensure_ascii=False,
         )
@@ -1523,6 +1686,17 @@ def compute_trade_setup_metrics(
 
     position_pct = _position_pct_for(adjusted)
 
+    # Low-score override for Special Interest section:
+    # If caller opted in and the score is below the position bracket, return
+    # position_pct=0 + informational note instead of gating the setup out.
+    low_score_override = False
+    if allow_low_score and position_pct is None:
+        position_pct = 0
+        low_score_override = True
+        notes = notes + [
+            f"low_score_override: adjusted {adjusted} < 5 — informational only"
+        ]
+
     # Step 5: aggregate validity
     invalid_reasons: list = []
     if not passes_min_rr:
@@ -1540,19 +1714,21 @@ def compute_trade_setup_metrics(
 
     return json.dumps(
         {
-            "symbol":            symbol.upper(),
-            "direction":         direction,
-            "valid":             is_valid,
-            "error_msg":         "; ".join(invalid_reasons) if invalid_reasons else None,
-            "rr":                rr_str,
-            "rr_value":          rr_value,
-            "passes_min_rr":     passes_min_rr,
-            "passes_short_gate": gate_pass,
-            "tp2_valid":         tp2_valid,
-            "base_conviction":   int(base_conviction),
-            "adjusted_score":    adjusted,
-            "position_pct":      position_pct,
-            "conviction_notes":  notes,
+            "symbol":             symbol.upper(),
+            "direction":          direction,
+            "valid":              is_valid,
+            "error_msg":          "; ".join(invalid_reasons) if invalid_reasons else None,
+            "rr":                 rr_str,
+            "rr_value":           rr_value,
+            "passes_min_rr":      passes_min_rr,
+            "passes_short_gate":  gate_pass,
+            "tp2_valid":          tp2_valid,
+            "base_conviction":    int(base_conviction),
+            "adjusted_score":     adjusted,
+            "position_pct":       position_pct,
+            "conviction_notes":   notes,
+            "allow_low_score":    allow_low_score,
+            "low_score_override": low_score_override,
         },
         ensure_ascii=False,
         default=str,
@@ -1580,6 +1756,49 @@ def compute_score_only(signal_data: dict) -> str:
             ensure_ascii=False,
         )
     return json.dumps(_compute_score(signal_data), ensure_ascii=False, default=str)
+
+
+# ── Sprint 5b.5 — Dashboard Rendering ────────────────────────────────────────
+
+@mcp.tool()
+def render_dashboard(data: dict, output_path: str = "") -> str:
+    """Render the AIMTS dashboard HTML file from a data dict.
+
+    Replaces the v2/v4 pattern where Claude emitted a full ~88KB HTML code
+    block each run. Now Claude assembles only the 10 required data
+    constants (~5KB) and the server injects them into the pre-built
+    renderers/template.html. Saves ~23K output tokens per run.
+
+    The data dict MUST contain all 10 required keys: SYMBOLS_DATA,
+    OHLCV_DATA, SCHEDULER_STATUS, NEWS_DATA, NEWS_SENTIMENT,
+    TECHNICAL_SUMMARY, COMBINED_INSIGHTS, TRADE_SETUPS,
+    SPECIAL_INTEREST_DATA, DASHBOARD_DATE. See renderers/SCHEMA.md for
+    the authoritative field-level schema.
+
+    Escaping is NOT your responsibility. Pass Vietnamese prose as plain
+    Python strings (UTF-8). The server runs json.dumps(ensure_ascii=False)
+    internally and escapes every JS-hostile byte — so no manual \\", \\\\,
+    \\u201c, \\u201d, or backtick escapes. This eliminates the #1 cause of
+    v2-era dashboard crashes.
+
+    Args:
+        data: dict with the 10 required top-level keys.
+        output_path: optional explicit HTML output path; empty string
+                     triggers auto-naming as .dashboards/aimts_dashboard_<today>.html.
+                     Collision suffix "_v2" / "_v3" / ... / "_v99" is applied
+                     automatically if the target file already exists.
+
+    Returns:
+        JSON string with fields:
+          status            - "success" or "error"
+          html_path         - absolute path of written HTML (empty on error)
+          json_archive_path - absolute path of JSON archive (empty on error)
+          bytes_written     - HTML byte count (0 on error)
+          errors            - list of validation / IO errors (empty on success)
+          warnings          - informational (e.g. "TRADE_SETUPS empty - ...")
+    """
+    result = _render_dashboard_impl(data, output_path)
+    return json.dumps(result, ensure_ascii=False)
 
 
 if __name__ == "__main__":
