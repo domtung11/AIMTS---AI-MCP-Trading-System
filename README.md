@@ -20,6 +20,7 @@
 7. [Database Schema](#7-database-schema)
 8. [Prerequisites](#8-prerequisites)
 9. [Installation & Setup](#9-installation--setup)
+   - [9.1 Deploying to Mac Mini M4](#91-deploying-to-mac-mini-m4)
 10. [Configuration Reference](#10-configuration-reference)
 11. [Running the System](#11-running-the-system)
 12. [Daily Workflow](#12-daily-workflow)
@@ -556,24 +557,30 @@ git clone https://github.com/domtung11/vnstock-mcp.git
 cd vnstock-mcp
 ```
 
-### Step 2 — Create Python virtual environment
+> 🍎 **Deploying to a Mac Mini M4?** Follow [Section 9.1](#91-deploying-to-mac-mini-m4) below for Apple Silicon–specific steps. The general structure matches, but paths and commands differ (`bash` instead of `powershell`, Homebrew for system deps, `caffeinate` for the scheduler, etc.).
+
+### Step 2 — Create Python virtual environment (project-local)
+
+Create the venv **inside the project folder** at `.venv/`:
 
 ```powershell
-python -m venv C:\Users\<YourUsername>\.venv
+# Windows PowerShell (run from project root)
+python -m venv .venv
 ```
 
-> The venv is created at the user root level, not inside the project folder. This matches the existing team setup.
+> ✅ `.venv/` is already listed in `.gitignore` — it will not be committed.
+> 💡 Placing the venv inside the project (rather than at user root) keeps each AIMTS clone self-contained and makes moving between machines easier. Existing deployments with venv at user root can keep working as-is; this guide describes the canonical pattern for new deployments.
 
-Bootstrap pip (the venv created by `vnstock_installer` does not include pip by default):
+Bootstrap pip (some bundled Python installers omit pip by default):
 
 ```powershell
-& "C:\Users\<YourUsername>\.venv\Scripts\python.exe" -m ensurepip --upgrade
+.\.venv\Scripts\python.exe -m ensurepip --upgrade
 ```
 
 ### Step 3 — Install public dependencies
 
 ```powershell
-& "C:\Users\<YourUsername>\.venv\Scripts\python.exe" -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
 ### Step 4 — Install Vnstock Gold packages
@@ -581,14 +588,14 @@ Bootstrap pip (the venv created by `vnstock_installer` does not include pip by d
 The Gold packages are not on public PyPI. Install via the `vnstock_installer` GUI:
 
 ```powershell
-& "C:\Users\<YourUsername>\.venv\Scripts\python.exe" -m pip install --extra-index-url https://vnstocks.com/api/simple vnstock_installer
-& "C:\Users\<YourUsername>\.venv\Scripts\python.exe" -m vnstock_installer
+.\.venv\Scripts\python.exe -m pip install --extra-index-url https://vnstocks.com/api/simple vnstock_installer
+.\.venv\Scripts\python.exe -m vnstock_installer
 ```
 
 Follow the GUI prompts. When complete, verify the Gold packages are installed:
 
 ```powershell
-& "C:\Users\<YourUsername>\.venv\Scripts\python.exe" -m pip show vnstock_data
+.\.venv\Scripts\python.exe -m pip show vnstock_data
 ```
 
 ### Step 5 — Configure environment variables
@@ -647,13 +654,13 @@ Open the Claude Desktop config file in Notepad:
 notepad "$env:APPDATA\Claude\claude_desktop_config.json"
 ```
 
-Set the content to (adjust username and path):
+Set the content to (adjust username and path — note the venv is now inside the project folder):
 
 ```json
 {
   "mcpServers": {
     "vnstock": {
-      "command": "C:\\Users\\<YourUsername>\\.venv\\Scripts\\python.exe",
+      "command": "C:\\Users\\<YourUsername>\\path\\to\\vnstock-mcp\\.venv\\Scripts\\python.exe",
       "args": ["C:\\Users\\<YourUsername>\\path\\to\\vnstock-mcp\\server.py"]
     }
   }
@@ -675,6 +682,287 @@ Get cache status for VCB
 ```
 
 If it returns a response (even "no data yet") without errors, the MCP connection is working correctly.
+
+---
+
+## 9.1 Deploying to Mac Mini M4
+
+This section is a complete, from-scratch deployment guide for Apple Silicon Macs (tested on **Mac Mini M4, macOS 15 Sequoia**). It covers all 13 steps — system deps, DB, venv, Vnstock Gold, TimesFM, Claude Desktop + Claude Code MCP registration, scheduler with `caffeinate`, and a first-day smoke test.
+
+### Prerequisites (Mac)
+
+- **Mac Mini M4** with keyboard + monitor attached (or Screen Sharing/VNC). The Vnstock Gold installer is a Tkinter GUI — it requires a display to complete Step 5. After Gold packages are installed, everything else works headlessly via SSH.
+- [**Homebrew**](https://brew.sh) — `/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"`
+- **Xcode Command Line Tools** — `xcode-select --install` (provides `git` and compiler toolchain)
+- **Vnstock Gold API key** from the project stakeholder
+- **[Claude Code](https://claude.com/claude-code)** installed (required for `/generate-dashboard` workflow)
+- **Claude Desktop** ([download](https://claude.ai/download)) — optional, only needed if you want the fallback manual-paste workflow
+
+### Step M1 — Install system dependencies via Homebrew
+
+```bash
+brew install python@3.14 postgresql@18 git
+brew services start postgresql@18
+```
+
+Verify versions:
+
+```bash
+python3.14 --version       # Expected: Python 3.14.x
+psql --version             # Expected: psql (PostgreSQL) 18.x
+git --version
+```
+
+### Step M2 — Clone the repository
+
+```bash
+mkdir -p ~/projects
+cd ~/projects
+git clone https://github.com/domtung11/vnstock-mcp.git
+cd vnstock-mcp
+```
+
+> 📌 The rest of this guide assumes you are in `~/projects/vnstock-mcp`. Adjust paths if you chose a different location.
+
+### Step M3 — Create project-local virtual environment
+
+```bash
+python3.14 -m venv .venv
+./.venv/bin/python -m ensurepip --upgrade
+./.venv/bin/python -m pip install --upgrade pip
+```
+
+The `.venv/` folder is inside the project and already listed in `.gitignore`.
+
+### Step M4 — Install public dependencies
+
+```bash
+./.venv/bin/python -m pip install -r requirements.txt
+```
+
+### Step M5 — Install Vnstock Gold packages (GUI step)
+
+```bash
+./.venv/bin/python -m pip install --extra-index-url https://vnstocks.com/api/simple vnstock_installer
+./.venv/bin/python -m vnstock_installer
+```
+
+A Tkinter window opens. Log in with the Gold API credentials provided by the stakeholder and follow the prompts. Verify:
+
+```bash
+./.venv/bin/python -m pip show vnstock_data
+```
+
+### Step M6 — Install TimesFM (CPU-only on Apple Silicon)
+
+```bash
+cd timesfm-service
+../.venv/bin/python -m pip install -r requirements.txt
+cd ..
+```
+
+On Mac M4, TimesFM runs on **CPU** (~60 seconds per batch of 32 symbols — well within the EOD+5min prediction window). CUDA is unavailable on Apple Silicon; MPS (Metal) backend is experimental and not recommended for initial deployment.
+
+Verify PyTorch is installed:
+
+```bash
+./.venv/bin/python -c "import torch; print('torch', torch.__version__)"
+# Expected: torch 2.x.x
+```
+
+> 💡 To **disable TimesFM entirely** (skip predictions), set `TIMESFM_ENABLED=false` in `.env` (Step M8). The dashboard will still generate but without the Pred component (20 pts of the composite score). This is acceptable for backup/secondary deployments.
+
+### Step M7 — Set up PostgreSQL (start fresh)
+
+Create the database and application user:
+
+```bash
+psql postgres <<'EOF'
+CREATE DATABASE vnstock_mcp;
+CREATE USER vnstock WITH PASSWORD 'your_db_password_here';
+GRANT ALL PRIVILEGES ON DATABASE vnstock_mcp TO vnstock;
+EOF
+```
+
+Run all migrations in order:
+
+```bash
+for f in migrations/*.sql; do
+  echo "Applying $f..."
+  psql -U postgres -d vnstock_mcp -f "$f"
+done
+```
+
+Grant table ownership to the `vnstock` user:
+
+```bash
+psql -U postgres -d vnstock_mcp <<'EOF'
+ALTER TABLE price_history OWNER TO vnstock;
+ALTER TABLE fetch_log OWNER TO vnstock;
+ALTER TABLE scheduler_run OWNER TO vnstock;
+ALTER TABLE signals OWNER TO vnstock;
+ALTER TABLE news_articles OWNER TO vnstock;
+ALTER TABLE predictions OWNER TO vnstock;
+ALTER TABLE foreign_flow OWNER TO vnstock;
+ALTER TABLE volume_signals OWNER TO vnstock;
+EOF
+```
+
+Verify all 8 tables exist and are owned by `vnstock`:
+
+```bash
+psql -U vnstock -d vnstock_mcp -c "\dt"
+```
+
+> 🔄 **No data migration from Windows needed.** AIMTS starts with an empty DB. The scheduler's gap-fill mechanism detects missing data over the last 7 days and backfills automatically on each daily run — after about a week, recent history is complete. For TimesFM to produce accurate forecasts, each symbol needs ~1100 days of history; see Step M11 below for the optional one-time full backfill.
+
+### Step M8 — Configure `.env`
+
+```bash
+cp .env.template .env
+nano .env
+```
+
+Fill in, at minimum:
+
+- `VNSTOCK_API_KEY` — from stakeholder
+- `POSTGRES_PASSWORD` — the password you set in Step M7
+- `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` — if using Telegram alerts (or leave blank)
+- `TIMESFM_ENABLED=true` (CPU predictions) or `false` (skip predictions)
+- `SCHEDULER_EOD_TIME=15:15` — matches current deployment schedule
+
+Save with `Ctrl+O, Enter, Ctrl+X`. `nano` saves as UTF-8 without BOM by default — do **not** use a word processor.
+
+### Step M9 — Configure Claude Desktop (fallback workflow only)
+
+> ⏭️ **Skip this step** if you only plan to use Claude Code + `/generate-dashboard`. Claude Desktop is only needed for the legacy manual-paste workflow.
+
+Claude Desktop config path on macOS:
+
+```bash
+mkdir -p "$HOME/Library/Application Support/Claude"
+nano "$HOME/Library/Application Support/Claude/claude_desktop_config.json"
+```
+
+Paste (replace `<yourname>` with your macOS username):
+
+```json
+{
+  "mcpServers": {
+    "vnstock": {
+      "command": "/Users/<yourname>/projects/vnstock-mcp/.venv/bin/python",
+      "args": ["/Users/<yourname>/projects/vnstock-mcp/server.py"]
+    }
+  }
+}
+```
+
+Save and fully quit Claude Desktop (`Cmd+Q`), then reopen. The vnstock MCP tools should appear.
+
+> **With TimesFM auto-launch:** replace `server.py` with `start_with_timesfm.py` in the `args` array.
+
+### Step M10 — Register the vnstock MCP server with Claude Code
+
+Claude Code keeps its own MCP server list (separate from Claude Desktop). Register the vnstock server so `/generate-dashboard` can actually call MCP tools like `render_dashboard`, `rank_watchlist`, etc.
+
+Run from the project root:
+
+```bash
+claude mcp add vnstock \
+  --scope user \
+  "/Users/<yourname>/projects/vnstock-mcp/.venv/bin/python" \
+  "/Users/<yourname>/projects/vnstock-mcp/server.py"
+```
+
+Replace `<yourname>` with your macOS username. Use `--scope project` instead of `--scope user` if you want the config scoped to this directory only (stored in `.mcp.json` at project root).
+
+Verify the server is registered:
+
+```bash
+claude mcp list
+# Expected: vnstock  ✓ Connected
+```
+
+> 💡 Alternative: if you prefer the TimesFM auto-launch wrapper, point the second argument at `start_with_timesfm.py` instead of `server.py`.
+
+### Step M11 — Verify Claude Code `/generate-dashboard` is available
+
+Open a terminal in the project root and launch Claude Code:
+
+```bash
+cd ~/projects/vnstock-mcp
+claude
+```
+
+Inside Claude Code, type `/` — autocomplete should include **`generate-dashboard`** with its description ("Run AIMTS orchestrator v5 with Sonnet sub-agents to build today's dashboard"). The command file is committed to git at `.claude/commands/generate-dashboard.md`, so it arrives automatically after `git clone`.
+
+Run `/generate-dashboard` once as a smoke test (only if the scheduler has already populated today's data — see Step M13). It should complete in 5–8 minutes and write the HTML to `.dashboards/`.
+
+### Step M12 — Start the scheduler (keep Mac awake)
+
+Open a dedicated Terminal window at the project root:
+
+```bash
+cd ~/projects/vnstock-mcp
+caffeinate -i ./.venv/bin/python scheduler.py
+```
+
+`caffeinate -i` prevents macOS from idle-sleeping while the scheduler is running. Use `caffeinate -di` to also keep the display awake.
+
+Expected first lines of output:
+
+```
+[INFO] scheduler started — 6 jobs registered
+[INFO] next EOD run: YYYY-MM-DD 15:15 ICT
+[INFO] TimesFM pre-flight: ensuring timesfm-service is running...
+```
+
+**Leave this Terminal window open.** If you logout or reboot the Mac, you must re-run this command manually.
+
+> ⚠️ **Mac sleep is the #1 failure mode for AIMTS scheduler.** `caffeinate` only keeps the Mac awake *while its process is running*. Also set **System Settings → Energy → "Prevent automatic sleeping when the display is off"** so the Mac stays up 24/7 for the EOD+15:15 job.
+
+**Optional — one-time full backfill for TimesFM:** if you want the full ~1100-day price history immediately instead of waiting for gap-fill to accumulate it over daily runs, trigger a batch fetch for each watchlist symbol via a Python one-liner (replace VCB/FPT with each symbol):
+
+```bash
+./.venv/bin/python -c "
+from modules.fetcher import fetch_price_history
+from modules.storage import upsert_price_history
+for sym in ['VCB','BID','CTG','MBB','ACB','STB','HDB','VIB','TCB','SHB','SSB','TPB','FPT','HPG','VIC','MWG','VHM','VJC','GAS','PLX','SAB','MSN','PNJ','POW','BCM','BVH','GVR','SSI','TCX','QCG','NVL','PDR']:
+    df = fetch_price_history(sym, start='2022-01-01', source='VCI')
+    upsert_price_history(df)
+    print(f'{sym}: {len(df)} rows')
+"
+```
+
+Runs ~3–5 minutes total.
+
+### Step M13 — Smoke test after first trading day
+
+After 15:15 ICT on the next trading day (Mon–Fri, skipping Vietnamese holidays), the scheduler should have run the EOD job. Verify:
+
+```bash
+psql -U vnstock -d vnstock_mcp -c "SELECT COUNT(*) FROM price_history WHERE time::date = CURRENT_DATE;"
+# Expected: 32 (one row per watchlist symbol)
+
+psql -U vnstock -d vnstock_mcp -c "SELECT COUNT(*) FROM signals WHERE signal_date = CURRENT_DATE;"
+# Expected: 64 (32 symbols × 2 indicators RSI + MACD)
+
+psql -U vnstock -d vnstock_mcp -c "SELECT * FROM scheduler_run ORDER BY run_at DESC LIMIT 3;"
+# Expected: latest row with status='success'
+```
+
+Then generate the daily dashboard via Claude Code — see [Section 12](#12-daily-workflow) for the 3-step daily workflow.
+
+### Operational notes (Mac M4)
+
+| Topic | Guidance |
+|---|---|
+| **Keep Mac awake 24/7** | Scheduler must be running at 15:15 ICT on trading days. Close lid → sleep → missed job. Use `caffeinate` + System Settings. For true daemon autostart on boot, configure `launchd` (plist at `~/Library/LaunchAgents/com.atg.vnstock.scheduler.plist`) — not covered in this guide. |
+| **Reboot recovery** | After any reboot, re-run the Step M11 `caffeinate` command in Terminal. |
+| **TimesFM CPU performance** | ~60s per batch of 32 symbols is acceptable. If it ever exceeds the EOD+5min window, predictions skip that day only — next day runs normally. |
+| **Log files** | `logs/scheduler.log` and `logs/mcp-server.log` (both rotating 5MB × 3). `tail -f logs/scheduler.log` to follow live. |
+| **Headless / SSH access** | After Step M5 is complete (needs GUI once), everything else works via SSH. Claude Code itself supports SSH sessions. |
+| **Stopping the scheduler** | `Ctrl+C` in the Terminal running `caffeinate ... scheduler.py`. |
 
 ---
 
@@ -769,11 +1057,13 @@ Launched **automatically** by Claude Desktop on startup. No manual action needed
 
 ### Scheduler (`scheduler.py`) — must be started manually
 
-Open a dedicated PowerShell terminal and keep it running:
+Open a dedicated PowerShell terminal at the project root and keep it running:
 
 ```powershell
-& "C:\Users\<YourUsername>\.venv\Scripts\python.exe" "C:\path\to\vnstock-mcp\scheduler.py"
+.\.venv\Scripts\python.exe scheduler.py
 ```
+
+On macOS (Mac Mini M4), use `caffeinate` to prevent the Mac from sleeping while the scheduler is running — see [Section 9.1 Step 11](#91-deploying-to-mac-mini-m4) for the full command.
 
 The scheduler runs **6 jobs**:
 
@@ -813,6 +1103,31 @@ Remove MSB from my watchlist
 
 ## 12. Daily Workflow
 
+### Generating the Final Dashboard — 3 steps (Claude Code, recommended)
+
+After the scheduler has finished (after EOD+5 min, typically 15:20 ICT):
+
+1. **Open Claude Code** and start a **new session** in the `vnstock-mcp` project directory.
+2. Type **`/generate-dashboard`** and press Enter.
+3. When it completes, the final dashboard is at:
+   - `.dashboards/aimts_dashboard_YYYYMMDD.html` (the HTML report — open in any browser)
+   - `.dashboards/json/aimts_dashboard_YYYYMMDD.json` (companion JSON archive, used to re-render later without re-running Claude)
+
+That's it. Internally, `/generate-dashboard` executes `prompts/aimts_orchestrator_v5.md`, spawns 5 Sonnet sub-agents in parallel to analyze the 32 watchlist symbols, reconciles the outputs, and calls the `render_dashboard` MCP tool with the 10 dashboard data constants. Total runtime: ~5–8 minutes.
+
+### Fallback: Claude Desktop manual workflow
+
+If `/generate-dashboard` is unavailable (e.g., Claude Code not installed, or the slash command file missing), use the legacy manual-paste workflow in Claude Desktop:
+
+1. Open Claude Desktop (MCP tools must already be configured — see Section 9 Step 7 or Section 9.1 Step M9).
+2. Paste this prompt:
+   ```
+   Execute the prompt inside ./prompts/aimts_orchestrator_v5.md. For the sub-agents, use Sonnet sub-agents.
+   ```
+3. Same output location: `.dashboards/`.
+
+### Full pipeline timeline
+
 ```
 09:00 ICT  → scheduler clears analyst cache (stale from yesterday)
 
@@ -836,13 +1151,10 @@ EOD + 5min → scheduler fires TimesFM predictions (if enabled)
                → batch predict for 32 symbols
                → stores forecasts in predictions table
 
-After all  → Open Claude Desktop
-              → Run:
-                "Analyze all symbols in my watchlist and give me a summary report"
-              → Claude reads prices, signals, foreign flow, volume, news, and predictions from PostgreSQL
-              → Synthesizes insights into structured report
-              → Review the report
-              → Instruct Claude to push report to Telegram via send_telegram tool
+After all  → Generate the dashboard via Claude Code `/generate-dashboard`
+              (see 3-step guide at the top of this section — ~5-8 min)
+              → .dashboards/aimts_dashboard_YYYYMMDD.html ready for review
+              → (optional) review + push to Telegram via `send_telegram` tool
 ```
 
 ### Example Claude Desktop prompts
@@ -868,16 +1180,28 @@ Get predictions for FPT
 
 ## 13. Testing
 
-Run the full test suite:
+Run the full test suite (from project root):
 
 ```powershell
-& "C:\Users\<YourUsername>\.venv\Scripts\python.exe" -m pytest tests/ -v
+# Windows
+.\.venv\Scripts\python.exe -m pytest tests/ -v
+```
+
+```bash
+# macOS / Linux
+./.venv/bin/python -m pytest tests/ -v
 ```
 
 Run with coverage report:
 
 ```powershell
-& "C:\Users\<YourUsername>\.venv\Scripts\python.exe" -m pytest tests/ --cov=. --cov-report=term-missing
+# Windows
+.\.venv\Scripts\python.exe -m pytest tests/ --cov=. --cov-report=term-missing
+```
+
+```bash
+# macOS / Linux
+./.venv/bin/python -m pytest tests/ --cov=. --cov-report=term-missing
 ```
 
 **Current test status:** 657 tests (`def test_` count) across 23 test files | Coverage: >80%
@@ -1010,4 +1334,4 @@ remove: remove: deprecated TCBS screener call
 
 ---
 
-*Last updated: 2026-04-21 | v0.8.5-dev — Sprint 5b.5 done, 657 tests, 36 MCP tools*
+*Last updated: 2026-04-22 | v0.8.5-dev — Sprint 5b.5 done, 657 tests, 36 MCP tools | Mac Mini M4 deployment guide + `/generate-dashboard` slash command + project-local venv convention*
