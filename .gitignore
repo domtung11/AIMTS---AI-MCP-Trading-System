@@ -23,7 +23,8 @@ logs/
 # IDE & local tool config
 .vscode/
 .idea/
-.claude/
+.claude/settings.local.json
+.claude/worktrees/
 .DS_Store
 
 # Cloudflare
