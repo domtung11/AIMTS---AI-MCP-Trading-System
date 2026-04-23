@@ -2,7 +2,7 @@
 **Developer:** Tùng (Đỗ Mạnh Tùng) | **CEO / Project Owner:** Vũ Quang Thụy (ATG)
 **Current version:** v0.8.5-dev (Sprint 5b.5 — Data-Layer Split) | Claude now emits the 10 dashboard data constants only and calls `render_dashboard(data, output_path)`; server injects into `renderers/template.html` and writes both the HTML file and a companion JSON archive. Saves ~23K output tokens per dashboard run vs v4. Prompts v2/v4 remain on disk as fallback.
 **Next:** Sprint 5b — Docker + CI
-**Last updated:** 2026-04-21
+**Last updated:** 2026-04-23
 
 ---
 
@@ -161,8 +161,8 @@ sys.stderr.reconfigure(encoding='utf-8')
 
 ```
 vnstock-mcp/
-├── server.py              # FastMCP server, 26 MCP tools, STDIO transport
-├── scheduler.py           # Standalone APScheduler process (6 jobs)
+├── server.py              # FastMCP server, 36 MCP tools, STDIO transport
+├── scheduler.py           # Standalone APScheduler process (7 jobs)
 ├── config.py              # pydantic-settings, loads from .env
 ├── conftest.py            # pytest path fix: sys.path.insert(0, ...) for Windows
 ├── start_with_timesfm.py  # Launcher: starts TimesFM service + MCP server together
@@ -175,13 +175,13 @@ vnstock-mcp/
 ├── prompts/
 │   ├── aimts_dashboard_prompt_v3.md  # ACTIVE — v3 (Sprint 5b.5) Step 10 calls render_dashboard MCP tool; ~880 lines lighter than v2
 │   ├── aimts_orchestrator_v5.md      # ACTIVE — v5 (Sprint 5b.5) Section 7 calls render_dashboard; no HTML echo
-│   ├── aimts_dashboard_prompt_v2.md  # Fallback — v2 emits inline HTML code block (pre-Sprint 5b.5)
-│   ├── aimts_orchestrator_v4.md      # Fallback — v4 emits inline HTML + code-block echo
 │   ├── manual_prompts.md             # Manual prompt templates for daily analysis
-│   └── archive/                      # Older prompt versions for reference
-│       ├── dashboard_prompt.md
+│   └── archive/                      # Older prompt versions — fallbacks + historical
+│       ├── aimts_dashboard_prompt_v2.md  # Fallback — v2 emits inline HTML code block (pre-Sprint 5b.5)
+│       ├── aimts_orchestrator_v4.md      # Fallback — v4 emits inline HTML + code-block echo
+│       ├── aimts_orchestrator_v3.md
 │       ├── dashboard_generation_with_subAgent_verification_prompt.md
-│       └── aimts_orchestrator_v3.md
+│       └── dashboard_prompt.md
 ├── renderers/                        # Sprint 5b.5 — dashboard template + pure-Python renderer
 │   ├── __init__.py                   # Package marker
 │   ├── template.html                 # Fixed HTML template (878 lines) with 10 /*<<KEY>>*/ placeholders
@@ -192,7 +192,9 @@ vnstock-mcp/
 │   ├── aimts_overview_for_non-technical-audience.md  # Business overview for CEO/stakeholders
 │   └── visuals/                                       # Workflow diagrams and style guides
 │       ├── trader-workflow.jpg
-│       └── trader_workflow.drawio
+│       ├── trader_workflow.drawio
+│       ├── drawio_prompt.txt                          # Reusable prompt for regenerating the diagram
+│       └── style_guide.txt                            # Visual style notes for diagrams
 ├── logs/
 │   ├── scheduler.log      # Rotating 5MB×3, English only (from scheduler.py)
 │   ├── mcp-server.log     # Rotating 5MB×3, English only (from server.py - backup of stderr capture)
@@ -216,9 +218,15 @@ vnstock-mcp/
 │   ├── watchlist.py       # CRUD for watchlist.json
 │   ├── holiday.py         # is_trading_day(), get_trading_days(), get_upcoming_holidays()
 │   ├── eod_job.py         # run_eod_job() — SINGLE SOURCE OF TRUTH for EOD logic
-│   │                      # Gap-fill: _detect_gaps() + _fill_gaps() (GAP_LOOKBACK_DAYS=7)
+│   │                      # Gap-fill: _detect_gaps() + _fill_gaps() (GAP_LOOKBACK_DAYS=7, 90-day cap)
 │   │                      # Retry: _fetch_one() with 3 attempts, backoff 5s → 10s → 20s
-│   │                      # Symbol onboarding: _onboard_symbol() in server.py
+│   ├── onboarding.py      # Symbol onboarding — shared entry point (post-Sprint 5b.5)
+│   │                      # onboard_symbol(symbol, source, force=, include_predictions=)
+│   │                      # Fetches ~1100d price + 100d FF + 100d volume + initial RSI/MACD
+│   │                      # Used by server._onboard_symbol (add_to_watchlist flow) AND by
+│   │                      # scripts/bootstrap.py (fresh-deployment CLI)
+│   │                      # Skip-shortcut: rows>=500 in price_history → no refetch unless force=True
+│   │                      # include_predictions=True uses is_timesfm_running() PROBE (non-blocking)
 │   ├── analyst.py         # RSI(14) + MACD(12,26,9) + 2-layer cache
 │   │                      # compute_signals(force=, persist=):
 │   │                      #   force=True → skip DB cache, recompute (EOD job)
@@ -270,6 +278,14 @@ vnstock-mcp/
 │   └── si_cache.py        # 24h TTL file cache for Special Interest deep-dive bundles
 │                          # read_cache / write_cache / clear_cache
 │                          # Path: .cache/special_interest_<SYM>.json
+├── scripts/
+│   └── bootstrap.py       # One-shot data bootstrap CLI for fresh machines (post-Sprint 5b.5)
+│                          # Runs ONCE, BEFORE starting scheduler/server
+│                          # Idempotent: symbols with >=threshold rows skipped unless --force
+│                          # Flags: --force, --symbols, --skip-predictions, --skip-news,
+│                          #        --threshold N, --dry-run
+│                          # Logs to logs/bootstrap.log (rotating 5MB x 3)
+│                          # See README §9.2 "First-time data bootstrap" for usage
 ├── timesfm-service/       # TimesFM prediction microservice (Sprint 5a)
 │   ├── main.py            # FastAPI app at localhost:8100
 │   ├── config.py          # Service configuration (model, device, thresholds)
@@ -287,18 +303,19 @@ vnstock-mcp/
     ├── test_signal_fix.py     # 12 tests (force/persist params, stale signal fix)
     ├── test_sprint4_telegram.py # 28 tests (Telegram alerter, config, truncation)
     ├── test_sprint5_prediction.py # 32 tests (TimesFM predictor, MCP tools, config)
-    ├── test_timesfm_launcher.py # 20 tests (TimesFM launcher: health check, subprocess start, ensure_running, scheduler wire-up)
+    ├── test_timesfm_launcher.py # 23 tests (TimesFM launcher: health check, subprocess start, ensure_running, scheduler wire-up + TestTimesfmKeepalive)
     ├── test_foreign_flow.py   # 61 tests (foreign flow signals, enhanced metrics, MCP tools, EOD)
-    ├── test_gap_fill.py       # 21 tests (gap detection, fill, onboarding)
+    ├── test_gap_fill.py       # 24 tests (gap detection, fill, onboarding)
     ├── test_volume_confirm.py # 55 tests (volume signal labels, streak, ratios, cache, batch + EOD, MCP tools, config, helpers)
     ├── test_scoring.py        # 51 tests (Sprint 7: v4 worked examples + R:R + alignment + conviction + SHORT gate; parametrized)
     ├── test_conflicts.py      # 23 tests (Sprint 7: 13 per-symbol + cross-agent + multi-rule; parametrized)
     ├── test_validation_cleaning.py # 44 tests (Sprint 7: enum/numeric validators + clean + consensus + batch alloc + merge)
     ├── test_news_filter.py    # 26 tests (Sprint 7: recency expansion + source cap + format + matched_symbol)
-    ├── test_setup_metrics_allow_low.py # 8 tests (Sprint 7: allow_low_score=True for Special Interest deep-dive)
+    ├── test_setup_metrics_allow_low.py # 9 tests (Sprint 7: allow_low_score=True for Special Interest deep-dive)
     ├── test_watchlist.py      # 15 tests (special_interest subset invariant + cascade drop on remove)
     ├── test_si_cache.py       # 11 tests (Sprint 5b.5: 24h TTL file cache read/write/clear)
-    └── test_renderer.py       # 37 tests (Sprint 5b.5: template injection + validation + byte-identity + MCP integration)
+    ├── test_renderer.py       # 37 tests (Sprint 5b.5: template injection + validation + byte-identity + MCP integration)
+    └── test_bootstrap.py      # 15 tests (post-Sprint 5b.5: scripts/bootstrap.py CLI — argparse, dry-run, onboarding loop, skip gate)
 ```
 
 **Key design principle:** `eod_job.py` is the single source of truth for EOD fetch logic. Both `scheduler.py` (automated) and `trigger_eod_fetch` MCP tool (manual) call `run_eod_job()` from here. Never duplicate fetch logic.
@@ -375,7 +392,7 @@ Move dashboard math out of Claude prompts into local Python. Saves tokens; keeps
 | `get_dashboard_bundle` | Per-symbol bundle: raw + derived score 0-100 + score_breakdown + alignment_detail + conflicts (13 rules) + validation_status + short_gate_tech_pass. Calls internal helpers directly (no JSON round-trip via analyze_symbol) |
 | `rank_watchlist` | Score full watchlist (calls bundle for each), sort by score desc, return top_k. Also surfaces cross-agent disagreement conflicts (rule 14). Top-level response also includes the current `special_interest` list so the orchestrator can drive v2 Step 9.5 without a second tool call |
 | `select_news_for_dashboard` | Apply v2 Step 5 mechanical filters: Pass 1 recency (48h→72h→7d), Pass 2 source diversity (max 4/source), format published_at as DD/MM/YYYY HH:MM, attach matched_symbol via news regex |
-| `compute_trade_setup_metrics` | Validate trade setup levels + R:R + conviction adjustments (Pred/FF/Vol ±1) + position bracket (8-10→5, 6-7→3, 5→2) + SHORT gate. Claude picks levels; tool runs the math. Optional param `allow_low_score=True` (used by Special Interest deep-dive) keeps setups with adjusted_score<5 as valid informational cards (position_pct=0, `low_score_override=true` flag, R:R and SHORT gates still enforced) |
+| `compute_trade_setup_metrics` | Validate trade setup levels + R:R + conviction adjustments (Pred/FF/Vol ±1) + position bracket (10→5, 8-9→3, 7→2) + SHORT gate. Claude picks levels; tool runs the math. Optional param `allow_low_score=True` (used by Special Interest deep-dive) keeps setups with adjusted_score<7 as valid informational cards (position_pct=0, `low_score_override=true` flag, R:R and SHORT gates still enforced) |
 | `compute_score_only` | Score a hypothetical signal dict (no DB lookup). Backward-compat / what-if analysis |
 
 ### Sprint 5b.5 — Dashboard Rendering + Special Interest Cache (3 tools)
@@ -420,7 +437,7 @@ watchlist.json path: `C:\Users\Tung Manh Do\Desktop\ATG\Trading Task\Sprint 1\vn
 
 ---
 
-## 7. SCHEDULER JOBS (6 jobs in scheduler.py)
+## 7. SCHEDULER JOBS (7 jobs in scheduler.py)
 
 All job times derive from `SCHEDULER_EOD_TIME` (default `15:00`, deployment `15:15`). Warmup = EOD-5min, news = EOD+2min, prediction = EOD+5min.
 
@@ -431,6 +448,7 @@ All job times derive from `SCHEDULER_EOD_TIME` (default `15:00`, deployment `15:
 | `eod_fetch` | `SCHEDULER_EOD_TIME` Mon–Fri | Gap-fill + EOD fetch + signals + foreign flow + volume + predictions | 3600s |
 | `news_crawl` | EOD_TIME + 2min Mon–Fri | Post-EOD news crawl from financial sites | 3600s |
 | `prediction` | EOD_TIME + 5min Mon–Fri | TimesFM batch predictions for watchlist (if `TIMESFM_ENABLED`) — calls `ensure_timesfm_running()` as backup pre-flight | 3600s |
+| `timesfm_keepalive` | Every `TIMESFM_KEEPALIVE_INTERVAL_MINUTES` (default 15 min), all week (if `TIMESFM_ENABLED` + interval > 0) | `ensure_timesfm_running()` — cheap HTTP `/health` probe when up; respawn subprocess when down. Covers weekends and the window between scheduler boot and 15:10 warmup when Mon–Fri jobs aren't active | 60s |
 | `db_keepalive` | Every `DB_KEEPALIVE_INTERVAL_MINUTES` (30 min), all week | `SELECT 1` to keep TCP connection alive (if interval > 0) | 60s |
 
 ---
@@ -505,6 +523,7 @@ TIMESFM_ENABLED=true
 TIMESFM_SERVICE_URL=http://localhost:8100
 TIMESFM_FORECAST_HORIZON=5
 TIMESFM_REQUEST_TIMEOUT=30
+TIMESFM_KEEPALIVE_INTERVAL_MINUTES=15   # Interval for scheduler keepalive job (/health probe + respawn); 0 to disable
 
 # Foreign Flow (Sprint 6a)
 FOREIGN_FLOW_ENABLED=true
@@ -575,7 +594,7 @@ Note: Foreign flow and volume_confirm modules have **no RAM cache** — DB-only 
 
 `force=True` parameter on `trigger_eod_fetch` MCP tool bypasses trading day check.
 
-**Symbol onboarding** (`_onboard_symbol()` in `server.py`): when `add_to_watchlist()` adds a new symbol (status="added"), it auto-fetches ~1100 days of price history (for TimesFM), 100 days of foreign flow, and ~100 days of volume signals, and computes initial RSI/MACD signals.
+**Symbol onboarding** (`modules/onboarding.py::onboard_symbol`, wrapped by `server.py::_onboard_symbol` for the MCP tool path): when `add_to_watchlist()` adds a new symbol (status="added"), the server invokes `onboard_symbol()` which fetches ~1100 days of price history (for TimesFM), 100 days of foreign flow, 100 trading days of volume signals, and computes initial RSI/MACD signals. Accepts `force=False` (skip price-history fetch if `price_history.rows >= 500`) and `include_predictions=False` (opt-in single-symbol TimesFM forecast; probes with `is_timesfm_running()` so a down service skips silently rather than blocking for cold start). The same `onboard_symbol()` is reused by the standalone `scripts/bootstrap.py` CLI for fresh-machine data population — see README §9.2 "First-time data bootstrap" for CLI usage.
 
 **TimesFM pre-flight** (post-Sprint 5b.5): the `warmup` job (`scheduler.py`, `scheduled_warmup`) calls `ensure_timesfm_running()` from `modules/timesfm_launcher.py` after DB warmup — ensures the TimesFM microservice is alive before the EOD prediction window (addresses the "Claude Desktop closed → TimesFM not running → prediction job skips" failure mode). The `prediction` job also calls `ensure_timesfm_running()` as a backup check. Module exports: `is_timesfm_running()` (health probe), `start_timesfm()` (subprocess launch), `ensure_timesfm_running()` (check + start + wait).
 
@@ -631,10 +650,10 @@ Insights().screener()
 | S6a | Track foreign flow | ✅ Done | — | modules/foreign_flow.py, 006_foreign_flow.sql, 2 MCP tools, scoring rebalance (5-component), gap-fill + symbol onboarding, 46+15 tests |
 | S6b | Volume confirmation | ✅ Done | — | modules/volume_confirm.py, 007_volume_signals.sql, 2 MCP tools (24→26), scoring rebalance (Pred 30→20, +Volume 10), 4-way alignment, 55 tests |
 | S7  | Calculation offload | ✅ Done | — | 6 new modules (scoring/conflicts/validation/cleaning/orchestration/news_filter), 5 new MCP tools (26→31), prompts v2/v4 strip ~290 lines of inline formula, 80+29+50+26 tests |
-| S5b.5 | Data-layer split | ✅ Done | — | `renderers/` package (template.html + render_html.py + SCHEMA.md), `render_dashboard` MCP tool (35→36), prompts v3/v5 (v2/v4 kept as fallback), 46 new tests, saves ~23K output tokens per dashboard run |
+| S5b.5 | Data-layer split | ✅ Done | — | `renderers/` package (template.html + render_html.py + SCHEMA.md), `render_dashboard` MCP tool (35→36), prompts v3/v5 (v2/v4 kept as fallback), 71 new tests, saves ~23K output tokens per dashboard run |
 | S6c | Make it complete | 📋 Planned | — | Intraday data, FX rates, macro indicators, full README |
 
-**Total tests:** 657 `def test_` functions across 23 test files (pytest runnable count may be higher due to `@pytest.mark.parametrize`). Sprint 5b.5 added 4 files: test_renderer (37), test_si_cache (11), test_watchlist (15), test_setup_metrics_allow_low (8). Post-Sprint 5b.5 added 1 file: test_timesfm_launcher (20).
+**Total tests:** 679 `def test_` functions across 24 test files (pytest runnable count may be higher due to `@pytest.mark.parametrize`). Sprint 5b.5 added 4 files: test_renderer (37), test_si_cache (11), test_watchlist (15), test_setup_metrics_allow_low (8). Post-Sprint 5b.5: test_timesfm_launcher grew 20→23 (TestTimesfmKeepalive added), test_gap_fill grew 21→24, test_setup_metrics_allow_low grew 8→9, and new file test_bootstrap.py (15, covers scripts/bootstrap.py CLI).
 
 ### Sprint 3 key technical decisions:
 - RSI(14) and MACD(12,26,9) implemented in pure pandas (not vnstock_ta directly) for reliability
@@ -721,7 +740,7 @@ Insights().screener()
 - Treat `pred_direction ∈ {None, "", "N/A", "NEUTRAL"}` as equivalent — `analyze_symbol` returns "N/A" not None when no prediction row
 - `clean_symbol_data` truncates `pred_forecast_5d` first to 5 elements, THEN computes `pred_target_5d = forecast[-1]` — Plan-agent edge case 1
 - Conviction adjustments clamp to [1, 10]: base=9 + 3×(+1) → 10, base=2 + 2×(-1) → 1
-- `position_pct_for(score < 5)` returns None → caller discards the setup (v2 line 358 "5/10 or higher")
+- `position_pct_for(score < 7)` returns None → caller discards the setup ("7/10 or higher" — raised from 5/10 on 2026-04-23 to reduce noise in Trade Setups Suggestions)
 - `passes_short_gate` requires news_negative_count from caller because sentiment is classified by Claude (not in DB) — Plan-agent F6
 - News recency uses `published_at` (not `fetched_at`) to avoid Friday-evening miss when EOD job runs at 09:00 next day
 - News source diversity does NOT pad to limit if fewer survive (returns what it has) — Plan-agent edge case 6
@@ -759,8 +778,8 @@ Insights().screener()
 ## 14. GIT STATE
 
 ```
-main branch:    Sprint 5a synced (commit 032befd)
-develop branch: Ahead of main (commit e120856) — docs + scoring formula + prompt reorganization
+main branch:    bb7069e (dashboard artifact rotate — content is Sprint 5 era, not synced with Sprint 5b.5/6/7)
+develop branch: d196f58 (14 commits ahead of main) — README Mac Mini M4 guide + project-local venv pattern
 ```
 
 **Pending:**
@@ -771,9 +790,8 @@ develop branch: Ahead of main (commit e120856) — docs + scoring formula + prom
 - [x] Run migration 006_foreign_flow.sql on production DB (done)
 - [x] Run migration 007_volume_signals.sql on production DB (done)
 - [x] Add lxml to requirements.txt (done)
-- [ ] Tag v0.4.0, v0.5.0, and v0.6.0 — Sprint 6a done on develop, ready to tag
-- [ ] Tag v0.7.0 — Sprint 6b done on develop, ready to tag
-- [ ] Tag v0.8.0 — Sprint 7 done on develop, ready to tag
+- [ ] Merge develop → main (14 commits: Sprint 5b.5 renderers + orchestrator v5 + prompts v3 + si_cache + 5 Sprint 7 MCP tools + TimesFM launcher + foreign-flow realtime fix + bootstrap CLI + Mac M4 guide)
+- [ ] Tag releases on main after merge — v0.4.0 (Sprint 4 news+Telegram), v0.5.0 (Sprint 5a TimesFM), v0.6.0 (Sprint 6a foreign flow), v0.7.0 (Sprint 6b volume confirmation), v0.8.0 (Sprint 7 calculation offload), v0.8.5 (Sprint 5b.5 data-layer split). Only v0.3.0 and v0.3.1 exist currently.
 
 **Branch strategy:**
 - `main` = live, working code. Never edit directly.
@@ -937,6 +955,6 @@ Before delivering any code, verify:
 | Local import monkeypatch fails | `from X import Y` inside function body resolves at call time → `@patch("usage_module.Y")` fails | Patch at source: `@patch("X.Y")` not `@patch("usage_module.Y")` |
 | MCP server logs frozen after startup | `sys.stderr.reconfigure(encoding='utf-8')` without `write_through=True` switches stderr to buffered TextIOWrapper; 8KB buffer never refills from sparse `logger.info()` calls during MCP tool execution | Pass `line_buffering=True, write_through=True` to both `reconfigure()` calls in server.py + scheduler.py; add `RotatingFileHandler` -> `logs/mcp-server.log` as backup capture (mirror scheduler.py pattern) |
 | `special_interest` contains symbol not in main watchlist | Hand-edit to `watchlist.json` left a stale entry, or previous main-watchlist removal didn't cascade (legacy file written before Sprint 7+) | `load_watchlist()` soft-filters + WARNs; `save_watchlist()` hard-raises ValueError on next write. Fix via MCP: call `remove_from_special_interest(symbol)` once to sync. Call `add_to_special_interest` only AFTER `add_to_watchlist` |
-| Low-score trade setup rejected by `compute_trade_setup_metrics` when generating Special Interest section | Default `allow_low_score=False` preserves the main Trade Setups behavior (score<5 → valid=False) | Orchestrator Section 6.8 / dashboard Step 9.5 must pass `allow_low_score=True`. R:R and SHORT gates still enforced — genuine bad setups still fail |
+| Low-score trade setup rejected by `compute_trade_setup_metrics` when generating Special Interest section | Default `allow_low_score=False` preserves the main Trade Setups behavior (score<7 → valid=False) | Orchestrator Section 6.8 / dashboard Step 9.5 must pass `allow_low_score=True`. R:R and SHORT gates still enforced — genuine bad setups still fail |
 | Stale Special Interest data surfaced when API/web updates | 24h TTL cache at `.cache/special_interest_<SYM>.json` holds the bundle — caller doesn't re-hit API or WebSearch until expiry | Manual refresh: delete the file or call `modules.si_cache.clear_cache("<SYM>")`. For emergency refresh of all symbols: `si_cache.clear_cache()`. Next dashboard run rebuilds from API + WebSearch |
 | Dashboard signals table looks cluttered with "Trung tính" chips | renderTable emits `<span class="sig-muted">—</span>` for NEUTRAL / null labels (RSI, MACD, FF, Vol, Pred). Distinct from `N/A` chip (which still shows italic "N/A" for pred service offline). Row dimmed via `.row-all-neutral` class when every signal is neutral | Legend block below the table documents the `—` convention. If you extend the signals schema with new columns, either emit via `chipOrMuted()` helper or add an explicit fallback to the em dash |

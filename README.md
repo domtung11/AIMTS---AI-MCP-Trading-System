@@ -21,6 +21,7 @@
 8. [Prerequisites](#8-prerequisites)
 9. [Installation & Setup](#9-installation--setup)
    - [9.1 Deploying to Mac Mini M4](#91-deploying-to-mac-mini-m4)
+   - [9.2 First-time data bootstrap](#92-first-time-data-bootstrap)
 10. [Configuration Reference](#10-configuration-reference)
 11. [Running the System](#11-running-the-system)
 12. [Daily Workflow](#12-daily-workflow)
@@ -154,11 +155,12 @@ vnstock-mcp/
 ├── server.py                  # FastMCP server — 36 MCP tools, STDIO transport
 │                              # Hosts OHLCV RAM cache (TTL: OHLCV_CACHE_TTL_MINUTES)
 │
-├── scheduler.py               # Standalone APScheduler process — 6 scheduled jobs:
+├── scheduler.py               # Standalone APScheduler process — 7 scheduled jobs:
 │                              #   cache_clear (09:00 ICT), warmup (14:55),
 │                              #   eod_fetch (15:00), news_crawl (15:02),
-│                              #   prediction (15:05), db_keepalive (every 30 min)
-│                              # Warmup + prediction jobs call ensure_timesfm_running()
+│                              #   prediction (15:05), db_keepalive (every 30 min),
+│                              #   timesfm_keepalive (every TIMESFM_KEEPALIVE_INTERVAL_MINUTES, all week)
+│                              # Warmup + prediction + keepalive jobs call ensure_timesfm_running()
 │                              # from modules/timesfm_launcher.py as TimesFM pre-flight.
 │
 ├── config.py                  # pydantic-settings — all config loaded from .env
@@ -231,9 +233,16 @@ vnstock-mcp/
 │   ├── holiday.py             # is_trading_day(), get_trading_days(), get_upcoming_holidays()
 │   │
 │   ├── eod_job.py             # run_eod_job() — single source of truth for EOD logic
-│   │                          # Gap-fill: _detect_gaps() + _fill_gaps() (GAP_LOOKBACK_DAYS=7)
+│   │                          # Gap-fill: _detect_gaps() + _fill_gaps() (GAP_LOOKBACK_DAYS=7, 90-day cap)
 │   │                          # Retry logic: up to 3 attempts per symbol,
 │   │                          # backoff: 5s → 10s → 20s
+│   │
+│   ├── onboarding.py          # Symbol onboarding shared entry point (post-Sprint 5b.5)
+│   │                          # onboard_symbol(symbol, source, force, include_predictions)
+│   │                          # Fetches 1100d price + 100d FF + 100d volume + RSI/MACD
+│   │                          # Used by server._onboard_symbol (add_to_watchlist flow)
+│   │                          # AND by scripts/bootstrap.py (fresh-deployment CLI)
+│   │                          # Skips price fetch if rows>=500 unless force=True
 │   │
 │   ├── analyst.py             # RSI + MACD computation and DB storage
 │   │                          # compute_signals(force=, persist=) params:
@@ -291,6 +300,12 @@ vnstock-mcp/
 │                              # read_cache(), write_cache(), clear_cache()
 │                              # Path: .cache/special_interest_<SYMBOL>.json
 │
+├── scripts/
+│   └── bootstrap.py           # One-shot data bootstrap CLI for fresh machines (post-Sprint 5b.5)
+│                              # Idempotent; flags: --force / --symbols / --skip-predictions
+│                              # / --skip-news / --threshold / --dry-run
+│                              # See Section 9.2 for full usage
+│
 └── tests/
     ├── test_sprint1.py        # Core MCP tools (Sprint 1)
     ├── test_sprint2.py        # Scheduler + watchlist + holiday logic
@@ -303,9 +318,9 @@ vnstock-mcp/
     ├── test_signal_fix.py     # force/persist params in compute_signals() (bug fix coverage)
     ├── test_sprint4_telegram.py # Telegram alerter, config validation, message truncation (28 tests)
     ├── test_sprint5_prediction.py # TimesFM predictor, MCP tools, config, DB storage (32 tests)
-    ├── test_timesfm_launcher.py # Shared TimesFM launcher: health check, subprocess, ensure_running, scheduler wire-up (20 tests)
+    ├── test_timesfm_launcher.py # Shared TimesFM launcher: health check, subprocess, ensure_running, scheduler wire-up + TestTimesfmKeepalive (23 tests)
     ├── test_foreign_flow.py   # Foreign flow signals, enhanced metrics, MCP tools, EOD (61 tests)
-    ├── test_gap_fill.py       # Gap detection, fill, symbol onboarding (21 tests)
+    ├── test_gap_fill.py       # Gap detection, fill, symbol onboarding (24 tests)
     ├── test_volume_confirm.py # Volume signal labels, streak, ratios, cache, batch + EOD, MCP tools, config (55 tests)
     ├── test_scoring.py        # Sprint 7 — composite score, R:R, alignment, conviction, SHORT gate, v4 worked examples (51 tests, parametrized)
     ├── test_conflicts.py      # Sprint 7 — 13 per-symbol + cross-agent + multi-rule fixtures (23 tests, parametrized)
@@ -314,7 +329,8 @@ vnstock-mcp/
     ├── test_setup_metrics_allow_low.py # Sprint 7 — allow_low_score=True for Special Interest deep-dive (8 tests)
     ├── test_watchlist.py      # special_interest subset invariant + cascade drop on remove (15 tests)
     ├── test_si_cache.py       # Sprint 5b.5 — 24h TTL file cache read/write/clear (11 tests)
-    └── test_renderer.py       # Sprint 5b.5 — template injection + validation + byte-identity + MCP integration (37 tests)
+    ├── test_renderer.py       # Sprint 5b.5 — template injection + validation + byte-identity + MCP integration (37 tests)
+    └── test_bootstrap.py      # post-Sprint 5b.5 — scripts/bootstrap.py CLI: argparse, dry-run, onboarding loop, skip gate (15 tests)
 ```
 
 **Key design principle:** `eod_job.py` is the single source of truth for EOD fetch logic. Both `scheduler.py` (automated 15:00 job) and the `trigger_eod_fetch` MCP tool (manual trigger) call `run_eod_job()` — no duplicated logic. Similarly, `news.py`'s `run_news_crawl()` is the single source of truth for news crawling.
@@ -409,7 +425,7 @@ Move dashboard math out of Claude prompts into local Python. Saves tokens; keeps
 | `get_dashboard_bundle(symbol)` | Per-symbol bundle: raw + derived score 0-100 + score_breakdown + alignment_detail + conflicts (13 rules) + validation_status + short_gate_tech_pass. Calls internal helpers directly (no JSON round-trip via `analyze_symbol`). |
 | `rank_watchlist(symbols, top_k)` | Score full watchlist (calls bundle for each), sort by score desc, return top_k. Surfaces cross-agent disagreement conflicts (rule 14). |
 | `select_news_for_dashboard(limit)` | Apply v2 Step 5 mechanical filters: Pass 1 recency (48h→72h→7d), Pass 2 source diversity (max 4/source), format `published_at` as DD/MM/YYYY HH:MM, attach `matched_symbol`. |
-| `compute_trade_setup_metrics(symbol, direction, entry, sl, tp1, tp2, base_conviction, allow_low_score=False, ...)` | Validate trade setup levels + R:R + conviction adjustments (Pred/FF/Vol ±1) + position bracket (8-10→5%, 6-7→3%, 5→2%) + SHORT gate. Claude picks levels; tool runs the math. `allow_low_score=True` (Special Interest deep-dive) keeps setups with adjusted_score<5 as valid informational cards (position_pct=0, R:R + SHORT gates still enforced). |
+| `compute_trade_setup_metrics(symbol, direction, entry, sl, tp1, tp2, base_conviction, allow_low_score=False, ...)` | Validate trade setup levels + R:R + conviction adjustments (Pred/FF/Vol ±1) + position bracket (10→5%, 8-9→3%, 7→2%) + SHORT gate. Claude picks levels; tool runs the math. `allow_low_score=True` (Special Interest deep-dive) keeps setups with adjusted_score<7 as valid informational cards (position_pct=0, R:R + SHORT gates still enforced). |
 | `compute_score_only(signal_data)` | Score a hypothetical signal dict (no DB lookup). Backward-compat / what-if analysis. |
 
 ### Sprint 5b.5 — Dashboard Rendering + Special Interest Cache (3 tools)
@@ -673,6 +689,8 @@ Set the content to (adjust username and path — note the venv is now inside the
 
 Restart Claude Desktop completely. The vnstock MCP tools should now appear.
 
+> 🛠️ **Fresh machine?** If this is the first install and `price_history` is empty, run the bootstrap script before starting the scheduler — see [Section 9.2: First-time data bootstrap](#92-first-time-data-bootstrap).
+
 ### Step 8 — Verify the connection
 
 In Claude Desktop, type:
@@ -814,7 +832,7 @@ Verify all 8 tables exist and are owned by `vnstock`:
 psql -U vnstock -d vnstock_mcp -c "\dt"
 ```
 
-> 🔄 **No data migration from Windows needed.** AIMTS starts with an empty DB. The scheduler's gap-fill mechanism detects missing data over the last 7 days and backfills automatically on each daily run — after about a week, recent history is complete. For TimesFM to produce accurate forecasts, each symbol needs ~1100 days of history; see Step M11 below for the optional one-time full backfill.
+> 🔄 **No data migration from Windows needed.** AIMTS starts with an empty DB. Run `scripts/bootstrap.py` once before first scheduler start (see [Section 9.2](#92-first-time-data-bootstrap)) to load ~1100 days of price + 100 days of foreign flow + volume signals + TimesFM predictions + initial news for every watchlist symbol. After that, the scheduler's gap-fill (last-row aware, 90-day cap) handles daily incrementals and recovers from outages automatically.
 
 ### Step M8 — Configure `.env`
 
@@ -900,6 +918,8 @@ Run `/generate-dashboard` once as a smoke test (only if the scheduler has alread
 
 ### Step M12 — Start the scheduler (keep Mac awake)
 
+> 🛠️ **First-time only:** run `./.venv/bin/python scripts/bootstrap.py` before starting the scheduler — see [Section 9.2](#92-first-time-data-bootstrap). Skipping this means day 1 has no history for dashboards/predictions.
+
 Open a dedicated Terminal window at the project root:
 
 ```bash
@@ -912,7 +932,7 @@ caffeinate -i ./.venv/bin/python scheduler.py
 Expected first lines of output:
 
 ```
-[INFO] scheduler started — 6 jobs registered
+[INFO] scheduler started — 7 jobs registered
 [INFO] next EOD run: YYYY-MM-DD 15:15 ICT
 [INFO] TimesFM pre-flight: ensuring timesfm-service is running...
 ```
@@ -963,6 +983,68 @@ Then generate the daily dashboard via Claude Code — see [Section 12](#12-daily
 | **Log files** | `logs/scheduler.log` and `logs/mcp-server.log` (both rotating 5MB × 3). `tail -f logs/scheduler.log` to follow live. |
 | **Headless / SSH access** | After Step M5 is complete (needs GUI once), everything else works via SSH. Claude Code itself supports SSH sessions. |
 | **Stopping the scheduler** | `Ctrl+C` in the Terminal running `caffeinate ... scheduler.py`. |
+
+---
+
+## 9.2 First-time data bootstrap
+
+After completing the Installation steps above (or M1–M10 on Mac), but **before** starting the scheduler for the first time, run the bootstrap script to populate the database with historical data for every watchlist symbol.
+
+> **Why it's needed.** `init_db()` only creates empty tables. The EOD job's gap-fill only covers the 90 most recent calendar days (7-day floor, 90-day cap). On a fresh machine every symbol has zero price rows — TimesFM predictions need ~1100 days of history, and the dashboard needs several months of RSI/MACD/foreign-flow/volume history to produce useful signals. Bootstrap loads all of that in one shot.
+
+### What the bootstrap does
+
+For each symbol in `watchlist.json`:
+
+1. **1100 days** (~3 years) of OHLCV price history — needed by TimesFM.
+2. **100 days** of foreign-flow data — needed for streak and signal computation.
+3. **100 trading days** of volume confirmation signals — computed from the loaded OHLCV.
+4. Initial **RSI(14)** and **MACD(12,26,9)** signals.
+
+Then, once all symbols are loaded:
+
+5. **`predict_batch`** via the TimesFM microservice (auto-starts the service).
+6. **One news crawl** for the whole watchlist (populates `news_articles`).
+
+The script is **idempotent** — safe to re-run. Symbols with ≥ 500 existing price rows are skipped automatically unless you pass `--force`.
+
+### Run command (Windows)
+
+```powershell
+& "C:\Users\Tung Manh Do\.venv\Scripts\python.exe" scripts\bootstrap.py
+```
+
+### Run command (Mac)
+
+```bash
+./.venv/bin/python scripts/bootstrap.py
+```
+
+### Common flags
+
+| Flag                    | Purpose                                                              |
+|-------------------------|----------------------------------------------------------------------|
+| `--force`               | Re-onboard symbols that already have ≥ 500 rows                      |
+| `--symbols VCB,FPT`     | Bootstrap a comma-separated subset (symbols need not be in watchlist)|
+| `--skip-predictions`    | Skip the TimesFM prediction step                                     |
+| `--skip-news`           | Skip the news crawl                                                  |
+| `--threshold 500`       | Override the "already bootstrapped" row-count threshold              |
+| `--dry-run`             | Plan only — no DB writes, no API calls                               |
+
+### Expected duration
+
+32 symbols on a typical dev machine: **5–12 minutes** total.
+- Price history fetch dominates (~6–10 s per symbol × 32).
+- TimesFM first run includes a 60–90 s model-load startup.
+- News crawl is one-shot (~20–40 s).
+
+### Logs
+
+Written to `logs/bootstrap.log` (rotating 5 MB × 3) and stderr. English-only messages.
+
+### Outage recovery (no bootstrap needed)
+
+If the scheduler was offline for a while (long weekend, holiday, machine reboot, etc.), you do **not** need to re-run bootstrap. On the next scheduled EOD run (or a manual `trigger_eod_fetch`), `_detect_gaps` queries each symbol's last stored date and fills everything between then and yesterday — up to a **90-day cap** per symbol. If the gap exceeds 90 days, an ERROR is logged with a hint to run `scripts/bootstrap.py --force --symbols <list>` manually for those symbols.
 
 ---
 
@@ -1019,6 +1101,7 @@ TIMESFM_ENABLED=true                   # Set to false to skip predictions
 TIMESFM_SERVICE_URL=http://localhost:8100
 TIMESFM_FORECAST_HORIZON=5            # Days ahead to predict
 TIMESFM_REQUEST_TIMEOUT=30            # Seconds per request
+TIMESFM_KEEPALIVE_INTERVAL_MINUTES=15 # Scheduler keepalive job interval; 0 to disable
 
 # ── Foreign Flow (Sprint 6a) ────────────────────────────────────────────
 FOREIGN_FLOW_ENABLED=true                # Set to false to skip foreign flow in EOD job
@@ -1065,15 +1148,16 @@ Open a dedicated PowerShell terminal at the project root and keep it running:
 
 On macOS (Mac Mini M4), use `caffeinate` to prevent the Mac from sleeping while the scheduler is running — see [Section 9.1 Step 11](#91-deploying-to-mac-mini-m4) for the full command.
 
-The scheduler runs **6 jobs**:
+The scheduler runs **7 jobs**:
 
 | Job | Schedule | Action |
 |-----|----------|--------|
 | `cache_clear` | 09:00 ICT, Mon–Fri | Clears analyst RSI/MACD RAM cache (stale from prior day) |
-| `warmup` | EOD_TIME - 5min, Mon–Fri | Pre-warms DB connection 5 minutes before EOD fetch |
+| `warmup` | EOD_TIME - 5min, Mon–Fri | Pre-warms DB connection + TimesFM pre-flight (`ensure_timesfm_running()`) 5 minutes before EOD fetch |
 | `eod_fetch` | `SCHEDULER_EOD_TIME`, Mon–Fri | Gap-fill → OHLCV fetch → RSI/MACD signals → foreign flow → volume confirmation → logs to `scheduler_run` |
 | `news_crawl` | EOD_TIME + 2min, Mon–Fri | Crawls financial news from cafef, vietstock, vneconomy → matches to watchlist symbols → upserts to `news_articles` |
 | `prediction` | EOD_TIME + 5min, Mon–Fri | TimesFM batch predictions for all watchlist symbols (if `TIMESFM_ENABLED=true`) |
+| `timesfm_keepalive` | Every `TIMESFM_KEEPALIVE_INTERVAL_MINUTES` (default 15 min), daily | `/health` probe + respawn if down — covers weekends and the pre-warmup window (if `TIMESFM_ENABLED` + interval > 0) |
 | `db_keepalive` | Every 30 min, daily | Runs `SELECT 1` via `ping_db()` to keep TCP connection alive |
 
 The scheduler skips Vietnamese public holidays automatically (from `holidays.json`). It also retries failed symbol fetches up to **3 times** with exponential backoff (5s → 10s → 20s).
@@ -1204,7 +1288,7 @@ Run with coverage report:
 ./.venv/bin/python -m pytest tests/ --cov=. --cov-report=term-missing
 ```
 
-**Current test status:** 657 tests (`def test_` count) across 23 test files | Coverage: >80%
+**Current test status:** 679 tests (`def test_` count) across 24 test files | Coverage: >80%
 *(pytest runnable count may be higher due to `@pytest.mark.parametrize` expansions.)*
 
 | Test file | Coverage area |
@@ -1221,7 +1305,7 @@ Run with coverage report:
 | `test_sprint4_telegram.py` | Telegram alerter: send_telegram tool, config checks, truncation, error handling (28 tests) |
 | `test_sprint5_prediction.py` | TimesFM predictor: predict_symbol, get_predictions, config, DB storage, graceful degradation (32 tests) |
 | `test_foreign_flow.py` | Foreign flow signals, enhanced metrics, MCP tools, EOD integration (61 tests) |
-| `test_gap_fill.py` | Gap detection, fill, symbol onboarding (21 tests) |
+| `test_gap_fill.py` | Gap detection, fill, symbol onboarding (24 tests) |
 | `test_volume_confirm.py` | Volume signal labels, streak, ratio computation, cache, batch + EOD, MCP tools, config, helpers (55 tests) |
 | `test_scoring.py` | Composite score, R:R, 4-way alignment, conviction adjustments, SHORT gate, v4 Section 3 worked examples pinned (51 tests, parametrized) |
 | `test_conflicts.py` | 13 per-symbol CHECK 5 rule fixtures + cross-agent rule 14 + multi-rule (23 tests, parametrized) |
@@ -1231,6 +1315,7 @@ Run with coverage report:
 | `test_watchlist.py` | `special_interest` subset invariant + cascade drop on `remove_from_watchlist` (15 tests) |
 | `test_si_cache.py` | Sprint 5b.5 — 24h TTL file cache read/write/clear + corruption handling (11 tests) |
 | `test_renderer.py` | Sprint 5b.5 — template injection + validation + byte-identity UI preservation + MCP tool integration (37 tests) |
+| `test_bootstrap.py` | post-Sprint 5b.5 — `scripts/bootstrap.py` CLI: argparse, onboarding loop, skip gate, dry-run (15 tests) |
 
 **Monkeypatching rule:** Always patch at the module where the name is **used**, not where it is defined. This is the most common source of test failures on this project.
 
@@ -1334,4 +1419,4 @@ remove: remove: deprecated TCBS screener call
 
 ---
 
-*Last updated: 2026-04-22 | v0.8.5-dev — Sprint 5b.5 done, 657 tests, 36 MCP tools | Mac Mini M4 deployment guide + `/generate-dashboard` slash command + project-local venv convention*
+*Last updated: 2026-04-23 | v0.8.5-dev — Sprint 5b.5 done, 679 tests, 36 MCP tools | Mac Mini M4 deployment guide + `/generate-dashboard` slash command + project-local venv convention + scripts/bootstrap.py CLI + modules/onboarding.py extraction*
