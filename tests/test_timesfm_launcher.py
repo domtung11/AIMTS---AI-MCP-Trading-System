@@ -241,3 +241,40 @@ class TestSchedulerWireUp:
                     from scheduler import scheduled_prediction
                     scheduled_prediction()
         assert call_order == ["ensure", "predict"]
+
+
+# ---------------------------------------------------------------------------
+# 5. scheduler.scheduled_timesfm_keepalive -- Fix 2 (interval-based, all week)
+# ---------------------------------------------------------------------------
+
+class TestTimesfmKeepalive:
+    """Interval keepalive job that runs all week (incl. weekends) to
+    keep TimesFM alive between scheduled Mon-Fri prediction windows."""
+
+    def test_keepalive_calls_ensure_when_service_up(self):
+        """Normal path: keepalive probes, service up, no respawn needed."""
+        with patch("modules.timesfm_launcher.ensure_timesfm_running",
+                   return_value=True) as mock_ensure:
+            from scheduler import scheduled_timesfm_keepalive
+            scheduled_timesfm_keepalive()
+        mock_ensure.assert_called_once()
+
+    def test_keepalive_non_critical_on_false(self, caplog):
+        """ensure_timesfm_running returning False -> warning log, no raise."""
+        import logging
+        with patch("modules.timesfm_launcher.ensure_timesfm_running",
+                   return_value=False):
+            with caplog.at_level(logging.WARNING, logger="scheduler"):
+                from scheduler import scheduled_timesfm_keepalive
+                scheduled_timesfm_keepalive()
+        assert any("TimesFM keepalive failed" in r.message for r in caplog.records)
+
+    def test_keepalive_swallows_exceptions(self):
+        """Exception from ensure_timesfm_running must not bubble -- scheduler keeps running."""
+        with patch("modules.timesfm_launcher.ensure_timesfm_running",
+                   side_effect=RuntimeError("boom")):
+            from scheduler import scheduled_timesfm_keepalive
+            try:
+                scheduled_timesfm_keepalive()
+            except Exception:
+                pytest.fail("scheduled_timesfm_keepalive must swallow errors")

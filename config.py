@@ -56,6 +56,10 @@ class Settings(BaseSettings):
     timesfm_service_url: str = "http://localhost:8100"
     timesfm_forecast_horizon: int = 5
     timesfm_request_timeout: int = 30
+    # Interval keepalive: scheduler probes /health every N min and respawns
+    # the subprocess if dead. Runs all week (including weekends), so TimesFM
+    # is always available for ad-hoc predictions (e.g. onboarding). 0 = disabled.
+    timesfm_keepalive_interval_minutes: int = 15
 
     # Foreign Flow (Sprint 6a)
     foreign_flow_enabled: bool = True

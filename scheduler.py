@@ -212,6 +212,24 @@ def scheduled_prediction():
         logger.error(f"Scheduled prediction raised an exception: {exc}", exc_info=True)
 
 
+def scheduled_timesfm_keepalive():
+    """Ensure TimesFM service is running (interval-based, runs all week).
+
+    Complements the Mon-Fri warmup job by covering weekends and the
+    window between scheduler boot and 15:10. Idempotent: if the service
+    is already up, this is just a cheap HTTP /health probe. If the
+    service is down, ensure_timesfm_running() respawns the subprocess.
+    """
+    try:
+        from modules.timesfm_launcher import ensure_timesfm_running
+        if ensure_timesfm_running():
+            logger.debug("TimesFM keepalive OK")
+        else:
+            logger.warning("TimesFM keepalive failed -- service unreachable")
+    except Exception as exc:
+        logger.warning(f"TimesFM keepalive raised (non-critical): {exc}")
+
+
 def scheduled_news_crawl():
     """Post-EOD news crawl for watchlist symbols."""
     logger.info("=" * 60)
@@ -245,6 +263,19 @@ if __name__ == "__main__":
     # Migration 002 (scheduler_run table)
     _run_migration_002()
 
+    # Fix 1: Start TimesFM on scheduler boot so it's available all day,
+    # not just after the 15:10 warmup. Closes the "scheduler up since
+    # 08:00, TimesFM not running until 15:10" gap. Non-blocking on failure.
+    if get_settings().timesfm_enabled:
+        try:
+            from modules.timesfm_launcher import ensure_timesfm_running
+            if ensure_timesfm_running():
+                logger.info("TimesFM started at scheduler boot")
+            else:
+                logger.warning("TimesFM boot-time start failed (non-critical) -- keepalive will retry")
+        except Exception as exc:
+            logger.warning(f"TimesFM boot-time start raised (non-critical): {exc}")
+
     # Load settings + parse HH:MM times
     _settings = get_settings()
     _eod_hour, _eod_minute = [int(x) for x in _settings.scheduler_eod_time.split(":")]
@@ -275,6 +306,12 @@ if __name__ == "__main__":
         logger.info(f"DB keepalive scheduled -- every {_settings.db_keepalive_interval_minutes} min")
     else:
         logger.info("DB keepalive disabled (DB_KEEPALIVE_INTERVAL_MINUTES=0)")
+    if _settings.timesfm_enabled and _settings.timesfm_keepalive_interval_minutes > 0:
+        logger.info(
+            f"TimesFM keepalive scheduled -- every {_settings.timesfm_keepalive_interval_minutes} min (all week)"
+        )
+    elif _settings.timesfm_enabled:
+        logger.info("TimesFM keepalive disabled (TIMESFM_KEEPALIVE_INTERVAL_MINUTES=0)")
     logger.info("Press Ctrl+C to stop")
 
     # Build scheduler
@@ -370,6 +407,21 @@ if __name__ == "__main__":
             minutes=_settings.db_keepalive_interval_minutes,
             id="db_keepalive",
             name="DB Keepalive",
+            misfire_grace_time=60,
+            coalesce=True,
+        )
+
+    # Job 7: TimesFM keepalive -- interval-based, runs all week (incl. weekends)
+    # Closes the crash-recovery gap between Mon-Fri warmup runs; ensures
+    # ad-hoc predictions (e.g. include_predictions=True in onboarding) find
+    # a live service whenever the scheduler process is up.
+    if _settings.timesfm_enabled and _settings.timesfm_keepalive_interval_minutes > 0:
+        scheduler.add_job(
+            scheduled_timesfm_keepalive,
+            trigger="interval",
+            minutes=_settings.timesfm_keepalive_interval_minutes,
+            id="timesfm_keepalive",
+            name="TimesFM Keepalive",
             misfire_grace_time=60,
             coalesce=True,
         )
