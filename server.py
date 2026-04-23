@@ -357,101 +357,37 @@ def clear_ohlcv_cache(symbol: str = "") -> str:
         )
 
 
-def _onboard_symbol(symbol: str, source: str = "VCI") -> dict:
-    """Fetch full history for a newly added watchlist symbol.
+def _onboard_symbol(symbol: str, source: str = "VCI", include_predictions: bool = False) -> dict:
+    """Thin wrapper over modules.onboarding.onboard_symbol.
 
-    Onboarding fetches:
-      - 1100 days (~3 years) of OHLCV for TimesFM predictions
-      - 100 days of foreign flow for streak/signal computation
-      - Initial RSI/MACD signal computation
-
-    All steps are best-effort — failures are logged but do not
-    prevent the symbol from being added to the watchlist.
-
-    Args:
-        symbol: Stock ticker
-        source: Data source (default VCI)
-
-    Returns:
-        Dict with price_rows, ff_rows, signals summary.
+    Preserves the old name/location so existing tests that patch
+    `server._onboard_symbol` continue to work. Real implementation lives
+    in modules/onboarding.py so scripts/bootstrap.py can reuse it.
     """
-    from datetime import date, timedelta
-    from modules.fetcher import fetch_price_history as _ob_fetch
-    from modules.storage import upsert_price_history as _ob_upsert
-
-    today = date.today()
-    result = {"symbol": symbol.upper(), "price_rows": 0, "ff_rows": 0, "signals": None}
-
-    # 1. Price history (~3 years for TimesFM)
-    start = (today - timedelta(days=1100)).isoformat()
-    end = today.isoformat()
-    try:
-        df = _ob_fetch(symbol, start, end, source)
-        rows = _ob_upsert(df, symbol, source)
-        result["price_rows"] = rows
-        logger.info("Onboard: %s — %d price rows fetched", symbol, rows)
-    except Exception as exc:
-        logger.warning("Onboard price fetch failed for %s: %s", symbol, exc)
-
-    # 2. Foreign flow (100 days)
-    try:
-        from config import get_settings as _ob_settings
-        if _ob_settings().foreign_flow_enabled:
-            from modules.foreign_flow import fetch_and_store as _ob_ff
-            ff_start = (today - timedelta(days=100)).isoformat()
-            ff = _ob_ff(symbol, ff_start, end, source)
-            result["ff_rows"] = ff.get("rows_saved", 0)
-            logger.info("Onboard: %s — %d FF rows fetched", symbol, result["ff_rows"])
-    except Exception as exc:
-        logger.warning("Onboard FF fetch failed for %s: %s", symbol, exc)
-
-    # 3. Initial RSI/MACD signals
-    try:
-        from modules.analyst import compute_signals as _ob_signals
-        sig = _ob_signals(symbol, force=True)
-        result["signals"] = sig.get("summary", "computed")
-        logger.info("Onboard: %s — signals computed: %s", symbol, result["signals"])
-    except Exception as exc:
-        logger.warning("Onboard signals failed for %s: %s", symbol, exc)
-
-    # 4. Initial 100d volume signals
-    try:
-        from config import get_settings as _ob_settings_v
-        if _ob_settings_v().volume_confirm_enabled:
-            from modules.volume_confirm import compute_volume_signals as _ob_vol
-            from modules.holiday import get_trading_days as _ob_trading_days
-            vol_start = today - timedelta(days=140)
-            tdays = _ob_trading_days(vol_start, today)
-            target_days = tdays[-100:] if len(tdays) > 100 else tdays
-            vol_count = 0
-            for d in target_days:
-                try:
-                    _ob_vol(symbol, target_date=d, force=True)
-                    vol_count += 1
-                except Exception:
-                    continue  # already logged inside compute
-            result["vol_rows"] = vol_count
-            logger.info("Onboard: %s — %d volume signals computed", symbol, vol_count)
-    except Exception as exc:
-        logger.warning("Onboard volume signals failed for %s: %s", symbol, exc)
-
-    return result
+    from modules.onboarding import onboard_symbol as _onboard_symbol_impl
+    return _onboard_symbol_impl(
+        symbol, source, force=False, include_predictions=include_predictions,
+    )
 
 
 @mcp.tool()
-def add_to_watchlist(symbol: str) -> str:
+def add_to_watchlist(symbol: str, include_predictions: bool = False) -> str:
     """
     Add a stock symbol to the watchlist.
 
     Args:
         symbol: Stock ticker, e.g. 'TCB', 'MWG'
+        include_predictions: If True, run a TimesFM prediction for the
+            symbol after onboarding completes. Uses a health probe -- if
+            TimesFM service is down, prediction is skipped (the scheduler's
+            daily prediction job will pick it up next run).
 
     Returns:
         JSON with status ('added' | 'already_exists'), symbol, and current watchlist.
     """
     result = add_symbol(symbol)
     if result["status"] == "added":
-        onboard = _onboard_symbol(symbol)
+        onboard = _onboard_symbol(symbol, include_predictions=include_predictions)
         result["onboarding"] = onboard
     return json.dumps(result, ensure_ascii=False, default=str)
 

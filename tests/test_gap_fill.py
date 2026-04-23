@@ -128,11 +128,12 @@ class TestGetExistingPriceDates:
 # ---------------------------------------------------------------------------
 
 class TestDetectGaps:
-    """Tests for modules/eod_job.py _detect_gaps."""
+    """Tests for modules/eod_job.py _detect_gaps (last-row aware, cap 90d)."""
 
+    @patch("modules.eod_job._get_last_price_date_per_symbol")
     @patch("modules.storage.get_existing_price_dates")
     @patch("modules.holiday.get_trading_days")
-    def test_finds_missing_dates(self, mock_td, mock_existing, monkeypatch):
+    def test_finds_missing_dates(self, mock_td, mock_existing, mock_last, monkeypatch):
         """Should return missing dates for symbols with gaps."""
         monkeypatch.setenv("VNSTOCK_API_KEY", "test")
         monkeypatch.setenv("POSTGRES_PASSWORD", "test")
@@ -142,6 +143,8 @@ class TestDetectGaps:
         d3 = date(2026, 4, 16)
         mock_td.return_value = [d1, d2, d3]
         mock_existing.return_value = {"VCB": {d1}}
+        # VCB last row is d1; we expect d2+d3 to be detected as missing
+        mock_last.return_value = {"VCB": d1}
 
         from modules.eod_job import _detect_gaps
         with patch("modules.eod_job.date") as mock_date:
@@ -154,9 +157,10 @@ class TestDetectGaps:
         assert d3 in gaps["VCB"]
         assert d1 not in gaps["VCB"]
 
+    @patch("modules.eod_job._get_last_price_date_per_symbol")
     @patch("modules.storage.get_existing_price_dates")
     @patch("modules.holiday.get_trading_days")
-    def test_no_gaps(self, mock_td, mock_existing, monkeypatch):
+    def test_no_gaps(self, mock_td, mock_existing, mock_last, monkeypatch):
         """All dates present should return empty dict."""
         monkeypatch.setenv("VNSTOCK_API_KEY", "test")
         monkeypatch.setenv("POSTGRES_PASSWORD", "test")
@@ -165,6 +169,8 @@ class TestDetectGaps:
         d2 = date(2026, 4, 15)
         mock_td.return_value = [d1, d2]
         mock_existing.return_value = {"VCB": {d1, d2}}
+        # Symbol is up-to-date -> safety floor still scans last 7 days
+        mock_last.return_value = {"VCB": d2}
 
         from modules.eod_job import _detect_gaps
         with patch("modules.eod_job.date") as mock_date:
@@ -174,26 +180,127 @@ class TestDetectGaps:
 
         assert gaps == {}
 
-    @patch("modules.storage.get_existing_price_dates")
-    @patch("modules.holiday.get_trading_days")
-    def test_new_symbol_all_missing(self, mock_td, mock_existing, monkeypatch):
-        """New symbol with no data should have all trading days as gaps."""
+    @patch("modules.eod_job._get_last_price_date_per_symbol")
+    def test_empty_symbol_logs_warning_and_skips(self, mock_last, caplog, monkeypatch):
+        """Symbol with NO rows in DB -> log warning, omit from result.
+
+        Replaces old behaviour (all trading days as gaps) -- bootstrap.py
+        is now the owner of initializing fresh symbols.
+        """
+        import logging as _log
         monkeypatch.setenv("VNSTOCK_API_KEY", "test")
         monkeypatch.setenv("POSTGRES_PASSWORD", "test")
 
-        d1 = date(2026, 4, 14)
-        d2 = date(2026, 4, 15)
-        mock_td.return_value = [d1, d2]
-        mock_existing.return_value = {}
+        mock_last.return_value = {}  # no rows for any symbol
 
         from modules.eod_job import _detect_gaps
         with patch("modules.eod_job.date") as mock_date:
             mock_date.today.return_value = date(2026, 4, 16)
             mock_date.side_effect = lambda *a, **kw: date(*a, **kw)
-            gaps = _detect_gaps(["NEW_SYM"])
+            with caplog.at_level(_log.WARNING, logger="modules.eod_job"):
+                gaps = _detect_gaps(["NEW_SYM"])
 
-        assert "NEW_SYM" in gaps
-        assert len(gaps["NEW_SYM"]) == 2
+        assert "NEW_SYM" not in gaps
+        assert any("no price_history rows" in rec.message for rec in caplog.records)
+
+
+class TestDetectGapsLastDate:
+    """Tests for outage-recovery behaviour in _detect_gaps (new in Sprint post-5b.5)."""
+
+    @patch("modules.eod_job._get_last_price_date_per_symbol")
+    @patch("modules.storage.get_existing_price_dates")
+    @patch("modules.holiday.get_trading_days")
+    def test_30_day_gap_fills_all_30(self, mock_td, mock_existing, mock_last, monkeypatch):
+        """MAX(time)=30 days ago -> scan window covers the full 30 days (>7 old lookback)."""
+        monkeypatch.setenv("VNSTOCK_API_KEY", "test")
+        monkeypatch.setenv("POSTGRES_PASSWORD", "test")
+
+        today = date(2026, 4, 22)
+        yesterday = today - timedelta(days=1)
+        last = today - timedelta(days=31)
+        # Simulated trading days in [last+1, yesterday] = 30 calendar days covering ~22 trading days
+        expected_range = [yesterday - timedelta(days=i) for i in range(0, 30)]
+        mock_td.return_value = expected_range
+        mock_existing.return_value = {"VCB": set()}
+        mock_last.return_value = {"VCB": last}
+
+        from modules.eod_job import _detect_gaps
+        with patch("modules.eod_job.date") as mock_date:
+            mock_date.today.return_value = today
+            mock_date.side_effect = lambda *a, **kw: date(*a, **kw)
+            gaps = _detect_gaps(["VCB"])
+
+        # All mocked trading days should be flagged as missing
+        assert "VCB" in gaps
+        assert len(gaps["VCB"]) == len(expected_range)
+        # Verify get_trading_days was called with start == last+1 (raw_start, below cap)
+        call_args = mock_td.call_args_list[-1]
+        start_arg = call_args[0][0]
+        assert start_arg == last + timedelta(days=1)
+
+    @patch("modules.eod_job._get_last_price_date_per_symbol")
+    @patch("modules.storage.get_existing_price_dates")
+    @patch("modules.holiday.get_trading_days")
+    def test_120_day_gap_caps_at_90_and_logs_error(
+        self, mock_td, mock_existing, mock_last, caplog, monkeypatch,
+    ):
+        """MAX(time)=120 days ago -> scan window capped at 90 days; ERROR logged."""
+        import logging as _log
+        monkeypatch.setenv("VNSTOCK_API_KEY", "test")
+        monkeypatch.setenv("POSTGRES_PASSWORD", "test")
+
+        today = date(2026, 4, 22)
+        yesterday = today - timedelta(days=1)
+        last = today - timedelta(days=121)
+        mock_td.return_value = [yesterday - timedelta(days=i) for i in range(0, 90)]
+        mock_existing.return_value = {"VCB": set()}
+        mock_last.return_value = {"VCB": last}
+
+        from modules.eod_job import _detect_gaps, GAP_MAX_BACKFILL_DAYS
+        with patch("modules.eod_job.date") as mock_date:
+            mock_date.today.return_value = today
+            mock_date.side_effect = lambda *a, **kw: date(*a, **kw)
+            with caplog.at_level(_log.ERROR, logger="modules.eod_job"):
+                _detect_gaps(["VCB"])
+
+        # ERROR message mentions the cap
+        assert any(
+            "capped at %d days" % GAP_MAX_BACKFILL_DAYS in rec.message
+            for rec in caplog.records
+        )
+        # get_trading_days called with start == yesterday - (cap-1)
+        call_args = mock_td.call_args_list[-1]
+        start_arg = call_args[0][0]
+        expected_start = yesterday - timedelta(days=GAP_MAX_BACKFILL_DAYS - 1)
+        assert start_arg == expected_start
+
+    @patch("modules.eod_job._get_last_price_date_per_symbol")
+    @patch("modules.storage.get_existing_price_dates")
+    @patch("modules.holiday.get_trading_days")
+    def test_up_to_date_still_checks_7_day_floor(
+        self, mock_td, mock_existing, mock_last, monkeypatch,
+    ):
+        """Symbol whose last_date == yesterday still scans the 7-day floor."""
+        monkeypatch.setenv("VNSTOCK_API_KEY", "test")
+        monkeypatch.setenv("POSTGRES_PASSWORD", "test")
+
+        today = date(2026, 4, 22)
+        yesterday = today - timedelta(days=1)
+        mock_td.return_value = []  # no trading days in scan (mocked empty)
+        mock_existing.return_value = {"VCB": set()}
+        mock_last.return_value = {"VCB": yesterday}
+
+        from modules.eod_job import _detect_gaps, GAP_MIN_LOOKBACK_DAYS
+        with patch("modules.eod_job.date") as mock_date:
+            mock_date.today.return_value = today
+            mock_date.side_effect = lambda *a, **kw: date(*a, **kw)
+            _detect_gaps(["VCB"])
+
+        # get_trading_days called with start pulled back to the floor
+        call_args = mock_td.call_args_list[-1]
+        start_arg = call_args[0][0]
+        expected_start = yesterday - timedelta(days=GAP_MIN_LOOKBACK_DAYS - 1)
+        assert start_arg == expected_start
 
 
 # ---------------------------------------------------------------------------
@@ -404,22 +511,34 @@ class TestFillFfGaps:
 class TestOnboarding:
     """Tests for server.py _onboard_symbol and add_to_watchlist."""
 
+    @patch("modules.storage.get_cache_status")
     @patch("modules.analyst.compute_signals")
     @patch("modules.storage.upsert_price_history")
     @patch("modules.fetcher.fetch_price_history")
-    def test_onboard_fetches_3_years(self, mock_fetch, mock_upsert, mock_sig, monkeypatch):
+    def test_onboard_fetches_3_years(
+        self, mock_fetch, mock_upsert, mock_sig, mock_cache, monkeypatch,
+    ):
         """Onboarding should fetch ~1100 days of price history."""
         monkeypatch.setenv("VNSTOCK_API_KEY", "test")
         monkeypatch.setenv("POSTGRES_PASSWORD", "test")
 
+        # Empty DB -> below threshold -> fetch path engages
+        mock_cache.return_value = {"rows": 0, "has_data": False}
         mock_fetch.return_value = pd.DataFrame({"close": [100] * 750})
         mock_upsert.return_value = 750
         mock_sig.return_value = {"summary": "RSI=50 MACD=0"}
 
-        # Disable FF to avoid DB calls
+        # Import server BEFORE entering the patched-config block so that
+        # server.OHLCV_CACHE_TTL_SECONDS (computed at module import time)
+        # sees the real config, not the MagicMock. Otherwise this test
+        # pollutes server for downstream tests like test_config.TestServerTTL.
+        from server import _onboard_symbol
+
+        # Disable FF + volume to avoid DB calls
         with patch("config.get_settings") as mock_cfg:
-            mock_cfg.return_value = MagicMock(foreign_flow_enabled=False)
-            from server import _onboard_symbol
+            mock_cfg.return_value = MagicMock(
+                foreign_flow_enabled=False, volume_confirm_enabled=False
+            )
             result = _onboard_symbol("VCB")
 
         assert result["price_rows"] == 750
@@ -445,7 +564,7 @@ class TestOnboarding:
             from server import add_to_watchlist
             result = json.loads(add_to_watchlist("NEW"))
             assert "onboarding" in result
-            mock_onboard.assert_called_once_with("NEW")
+            mock_onboard.assert_called_once_with("NEW", include_predictions=False)
 
     @patch("server.add_symbol")
     def test_add_to_watchlist_skips_onboard_for_existing(self, mock_add, monkeypatch):

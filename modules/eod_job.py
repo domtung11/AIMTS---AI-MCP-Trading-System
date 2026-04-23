@@ -23,7 +23,12 @@ from modules.holiday import is_trading_day
 logger = logging.getLogger(__name__)
 
 # Calendar days to look back for missing data gaps
+# GAP_LOOKBACK_DAYS stays at 7 for _detect_ff_gaps (FF has publish-delay concern,
+# not outage recovery). _detect_gaps now uses MAX(time) per symbol bounded by
+# GAP_MIN_LOOKBACK_DAYS (floor) and GAP_MAX_BACKFILL_DAYS (cap).
 GAP_LOOKBACK_DAYS = 7
+GAP_MIN_LOOKBACK_DAYS = 7     # floor -- always scan at least this many days
+GAP_MAX_BACKFILL_DAYS = 90    # cap -- prevent runaway API calls after long outage
 
 
 def run_eod_job(triggered_by: str = "scheduler", force: bool = False) -> dict:
@@ -105,7 +110,10 @@ def run_eod_job(triggered_by: str = "scheduler", force: bool = False) -> dict:
                 gap_result["filled"], gap_result["failed"],
             )
         else:
-            logger.info("No gaps in last %d days", GAP_LOOKBACK_DAYS)
+            logger.info(
+                "No gaps detected (floor=%d, cap=%d days)",
+                GAP_MIN_LOOKBACK_DAYS, GAP_MAX_BACKFILL_DAYS,
+            )
     except Exception as gap_exc:
         logger.warning("Gap detection/fill failed (non-critical): %s", gap_exc)
 
@@ -277,19 +285,65 @@ def run_eod_job(triggered_by: str = "scheduler", force: bool = False) -> dict:
 
 # ── Gap detection and fill ───────────────────────────────────────────────────
 
+def _get_last_price_date_per_symbol(symbols: list[str]) -> dict[str, date]:
+    """Query MAX(time)::date per symbol from price_history.
+
+    Returns:
+        Dict {UPPER(symbol): last_date}. Symbols with zero rows are
+        omitted (so callers can detect uninitialized symbols).
+    """
+    if not symbols:
+        return {}
+
+    sql = """
+        SELECT symbol, MAX(time)::date AS last_date
+        FROM price_history
+        WHERE symbol = ANY(%s)
+        GROUP BY symbol
+    """
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql, ([s.upper() for s in symbols],))
+                rows = cur.fetchall()
+        result: dict[str, date] = {}
+        for r in rows:
+            # RealDictCursor -> dict; plain cursor -> tuple. Support both.
+            if isinstance(r, dict):
+                result[r["symbol"]] = r["last_date"]
+            else:
+                result[r[0]] = r[1]
+        return result
+    except Exception as exc:
+        logger.warning("Last-date query failed: %s", exc)
+        return {}
+
+
 def _detect_gaps(
     symbols: list[str],
-    lookback_days: int = GAP_LOOKBACK_DAYS,
+    max_backfill_days: int = GAP_MAX_BACKFILL_DAYS,
+    min_lookback_days: int = GAP_MIN_LOOKBACK_DAYS,
 ) -> dict[str, list[date]]:
     """
-    Check the last N calendar days for missing price data in the DB.
+    Detect per-symbol price_history gaps based on each symbol's last row.
 
-    Compares expected trading days (excluding weekends/holidays)
-    against actual dates in price_history for each symbol.
+    Replaces the old fixed 7-day rolling window with a last-row-aware
+    scan, so outages longer than a week are recovered automatically (up
+    to the 90-day cap). Symbols with zero rows are skipped and logged as
+    a warning — bootstrap.py should have initialized them.
+
+    Behaviour:
+      - No rows for symbol -> log warning, skip.
+      - Has rows: start = max(last+1, yesterday - (cap-1)); additionally
+        pulled back to yesterday - (floor-1) as a safety floor so small
+        recent holes in otherwise up-to-date symbols are still caught.
+      - If the true gap exceeds the cap, log ERROR with operator hint
+        and still fill the last `max_backfill_days`.
 
     Args:
-        symbols:       List of stock tickers to check
-        lookback_days: Calendar days to look back (default 7)
+        symbols:           Stock tickers to check
+        max_backfill_days: Upper bound on gap size we'll fill (default 90)
+        min_lookback_days: Lower bound on scan window (default 7)
 
     Returns:
         Dict of {symbol: [missing_date, ...]}. Only symbols with gaps
@@ -299,24 +353,52 @@ def _detect_gaps(
     from modules.storage import get_existing_price_dates
 
     today = date.today()
-    start = today - timedelta(days=lookback_days)
     yesterday = today - timedelta(days=1)
+    last_dates = _get_last_price_date_per_symbol(symbols)
 
-    # Expected trading days (exclude today — today's data isn't fetched yet)
-    expected = set(get_trading_days(start, yesterday))
-    if not expected:
-        return {}
-
-    # Actual dates with data in DB
-    existing = get_existing_price_dates(symbols, start, yesterday)
+    cap_start = yesterday - timedelta(days=max_backfill_days - 1)
+    floor_start = yesterday - timedelta(days=min_lookback_days - 1)
 
     gaps: dict[str, list[date]] = {}
     for symbol in symbols:
         sym = symbol.upper()
-        symbol_dates = existing.get(sym, set())
-        missing = sorted(expected - symbol_dates)
+        last = last_dates.get(sym)
+
+        if last is None:
+            logger.warning(
+                "Gap-detect: %s has no price_history rows -- skipping "
+                "(run scripts/bootstrap.py to initialize)",
+                sym,
+            )
+            continue
+
+        raw_start = last + timedelta(days=1)
+
+        if raw_start < cap_start:
+            logger.error(
+                "Gap-detect: %s last_date=%s is %d days behind yesterday, "
+                "capped at %d days (older gaps need manual bootstrap)",
+                sym, last.isoformat(), (yesterday - last).days, max_backfill_days,
+            )
+            start = cap_start
+        else:
+            start = raw_start
+
+        # Safety floor: always scan at least the last min_lookback_days
+        start = min(start, floor_start)
+
+        if start > yesterday:
+            continue
+
+        expected = set(get_trading_days(start, yesterday))
+        if not expected:
+            continue
+
+        existing = get_existing_price_dates([sym], start, yesterday).get(sym, set())
+        missing = sorted(expected - existing)
         if missing:
             gaps[sym] = missing
+
     return gaps
 
 
