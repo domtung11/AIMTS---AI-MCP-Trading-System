@@ -1,7 +1,7 @@
 """Tests for compute_trade_setup_metrics allow_low_score parameter.
 
 The Special Interest deep-dive section needs trade-setup cards even when
-adjusted_score < 5 (below the position-bracket floor). The `allow_low_score`
+adjusted_score < 7 (below the position-bracket floor). The `allow_low_score`
 param opens that path while preserving every other gate (R:R minimum, level
 sign, SHORT gate) and the default False behavior.
 """
@@ -52,13 +52,13 @@ def _call(direction="LONG", base_conviction=3, allow_low_score=False, **override
 
 
 # ---------------------------------------------------------------------------
-# 1. Default behavior unchanged: allow_low_score=False rejects score < 5
+# 1. Default behavior unchanged: allow_low_score=False rejects score < 7
 # ---------------------------------------------------------------------------
 
-def test_allow_low_score_false_rejects_below_5():
+def test_allow_low_score_false_rejects_below_7():
     result = _call(base_conviction=3, allow_low_score=False)
     assert result["valid"] is False
-    assert "below 5" in result["error_msg"]
+    assert "below 7" in result["error_msg"]
     assert result["adjusted_score"] == 3
     assert result["position_pct"] is None
     assert result["low_score_override"] is False
@@ -66,13 +66,13 @@ def test_allow_low_score_false_rejects_below_5():
 
 
 # ---------------------------------------------------------------------------
-# 2. Opt-in path accepts score < 5 (passes validity)
+# 2. Opt-in path accepts score < 7 (passes validity)
 # ---------------------------------------------------------------------------
 
-def test_allow_low_score_true_accepts_score_4():
-    result = _call(base_conviction=4, allow_low_score=True)
+def test_allow_low_score_true_accepts_score_6():
+    result = _call(base_conviction=6, allow_low_score=True)
     assert result["valid"] is True
-    assert result["adjusted_score"] == 4
+    assert result["adjusted_score"] == 6
     assert result["low_score_override"] is True
     assert result["error_msg"] is None
 
@@ -95,7 +95,7 @@ def test_allow_low_score_adds_override_note():
     result = _call(base_conviction=2, allow_low_score=True)
     joined = " | ".join(result["conviction_notes"])
     assert "low_score_override" in joined
-    assert "adjusted 2 < 5" in joined
+    assert "adjusted 2 < 7" in joined
 
 
 # ---------------------------------------------------------------------------
@@ -133,7 +133,7 @@ def test_allow_low_score_still_enforces_short_gate():
 
 
 # ---------------------------------------------------------------------------
-# 7. Normal qualifying setup (score >= 5) unaffected by allow_low_score=True
+# 7. Normal qualifying setup (score >= 7) unaffected by allow_low_score=True
 # ---------------------------------------------------------------------------
 
 def test_allow_low_score_normal_setup_unaffected():
@@ -155,7 +155,7 @@ def test_allow_low_score_normal_setup_unaffected():
     )
     assert result["valid"] is True
     assert result["adjusted_score"] >= 8
-    assert result["position_pct"] == 5  # 8-10 bracket
+    assert result["position_pct"] == 5  # score 10 bracket (post-clamp from base=8 + 3 aligns)
     assert result["low_score_override"] is False
     joined = " | ".join(result["conviction_notes"])
     assert "low_score_override" not in joined
@@ -170,3 +170,16 @@ def test_response_echoes_allow_low_score_flag():
     opted_in = _call(base_conviction=7, allow_low_score=True)
     assert default["allow_low_score"] is False
     assert opted_in["allow_low_score"] is True
+
+
+# ---------------------------------------------------------------------------
+# 9. Score 7 is the NEW minimum valid -- allow_low_score=True should NOT override
+# ---------------------------------------------------------------------------
+
+def test_allow_low_score_true_score_7_no_override():
+    """Score 7 is now the minimum valid -- bracket returns 2%, no low_score_override."""
+    result = _call(base_conviction=7, allow_low_score=True)
+    assert result["valid"] is True
+    assert result["adjusted_score"] == 7
+    assert result["position_pct"] == 2
+    assert result["low_score_override"] is False

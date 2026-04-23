@@ -579,7 +579,7 @@ def remove_from_special_interest(symbol: str) -> str:
 
     Does NOT remove from the main watchlist -- the symbol continues to
     appear in the signals table, top-10 OHLCV charts, and regular trade
-    setups (subject to the usual score >= 5 gate).
+    setups (subject to the usual score >= 7 gate).
 
     Args:
         symbol: Stock ticker to unflag.
@@ -1613,7 +1613,7 @@ def compute_trade_setup_metrics(
       - entry == sl, or wrong sign for direction
       - R:R < 1.2
       - SHORT setup fails the gate (RSI > 70, MACD = BEARISH_CROSS, >=1 NEGATIVE news)
-      - adjusted_score < 5 (no qualifying position bracket) -- UNLESS
+      - adjusted_score < 7 (no qualifying position bracket) -- UNLESS
         allow_low_score=True (see below)
 
     Args:
@@ -1628,7 +1628,7 @@ def compute_trade_setup_metrics(
         news_negative_count: How many recent news for this symbol have NEGATIVE sentiment
                             (Claude classifies; default 0 means SHORT gate fails).
         allow_low_score: When True (used by the Special Interest deep-dive section),
-                         setups with adjusted_score < 5 still return valid=True (as long
+                         setups with adjusted_score < 7 still return valid=True (as long
                          as R:R + level-sign + SHORT-gate pass). position_pct is forced
                          to 0 and an informational note is added to conviction_notes.
                          Default False preserves the existing Trade Setups behavior.
@@ -1694,7 +1694,7 @@ def compute_trade_setup_metrics(
         position_pct = 0
         low_score_override = True
         notes = notes + [
-            f"low_score_override: adjusted {adjusted} < 5 — informational only"
+            f"low_score_override: adjusted {adjusted} < 7 — informational only"
         ]
 
     # Step 5: aggregate validity
@@ -1708,7 +1708,7 @@ def compute_trade_setup_metrics(
             "SHORT gate failed (need RSI>70, MACD=BEARISH_CROSS, >=1 NEGATIVE news)"
         )
     if position_pct is None:
-        invalid_reasons.append(f"adjusted score {adjusted} below 5 — no position bracket")
+        invalid_reasons.append(f"adjusted score {adjusted} below 7 — no position bracket")
 
     is_valid = len(invalid_reasons) == 0
 

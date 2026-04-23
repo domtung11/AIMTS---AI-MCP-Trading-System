@@ -337,14 +337,14 @@ Tool response shape:
   "rr": "1:1.4", "rr_value": 1.4, "passes_min_rr": true,
   "passes_short_gate": null,        // null for LONG; bool for SHORT
   "tp2_valid": true,
-  "base_conviction": 7, "adjusted_score": 8, "position_pct": 5,
+  "base_conviction": 7, "adjusted_score": 8, "position_pct": 3,
   "conviction_notes": ["TimesFM aligned (+1)", "STRONG_INFLOW aligned (+1)"],
   "error_msg": null
 }
 ```
 
 **If `valid: false`** → discard the setup. Read `error_msg` to learn why
-(R:R too low, sl==entry, SHORT gate failed, adjusted_score < 5, etc.).
+(R:R too low, sl==entry, SHORT gate failed, adjusted_score < 7, etc.).
 
 **If `valid: true`** → use the returned `rr`, `adjusted_score` (as `score`),
 `position_pct`, and `conviction_notes` directly. Optionally weave the
@@ -466,7 +466,7 @@ Otherwise, for each symbol `s` in `special_interest_list` (iterate in user's pri
     direction, entry, sl, tp1, tp2, rr,
     score:              7,               // base_conviction picked by Claude
     adjusted_score:     8,               // from tool
-    position_pct:       5,               // 0 when low_score_override active
+    position_pct:       3,               // 0 when low_score_override active
     conviction_notes:   [ "..." ],
     valid:              true,
     low_score_override: false,

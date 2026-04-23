@@ -110,10 +110,10 @@ Hệ thống sử dụng 5 "góc nhìn" khác nhau để đánh giá một cổ 
 **Nguyên tắc đồng thuận — càng nhiều yếu tố đồng ý, càng tin cậy:**
 
 ```
-  5/5 đồng thuận LONG  →  Conviction 9-10/10  →  "Rất tự tin, nên vào lệnh"
-  4/5 đồng thuận       →  Conviction 7-8/10   →  "Khá tự tin"
-  3/5 đồng thuận       →  Conviction 5-6/10   →  "Tạm được, cân nhắc kỹ"
-  < 3 đồng thuận       →  Conviction < 5/10   →  "Chưa đủ, không đề xuất"
+  5/5 đồng thuận LONG  →  Conviction 9-10/10  →  "Rất tự tin, full position"
+  4/5 đồng thuận       →  Conviction 7-8/10   →  "Đủ tin cậy, có đề xuất"
+  3/5 đồng thuận       →  Conviction 5-6/10   →  "Chưa đủ, KHÔNG đề xuất"
+  < 3 đồng thuận       →  Conviction < 5/10   →  "Tín hiệu yếu, đứng ngoài"
   Mâu thuẫn nhau       →  Không trade          →  "Tín hiệu lộn xộn, đứng ngoài"
 ```
 
@@ -204,7 +204,7 @@ Mỗi đề xuất bao gồm đầy đủ thông tin để trader đặt lệnh 
 | **Lý do** | Giải thích tại sao đề xuất trade này | "RSI oversold + MACD bullish cross + tin tốt Q1" |
 
 **Quy tắc an toàn:**
-- Conviction < 5/10 → **không đề xuất** trade
+- Conviction < 7/10 → **không đề xuất** trade
 - Position size luôn từ **2-5% vốn** → 1 trade sai không phá hủy tài khoản
 - Luôn có **Stop Loss** → không bao giờ để lỗ vô hạn
 

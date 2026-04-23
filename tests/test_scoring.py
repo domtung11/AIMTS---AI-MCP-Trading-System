@@ -419,10 +419,10 @@ def test_compute_rr_unknown_direction():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("score,expected", [
-    (10, 5), (9, 5), (8, 5),
-    (7, 3), (6, 3),
-    (5, 2),
-    (4, None), (3, None), (1, None), (0, None),
+    (10, 5),
+    (9, 3), (8, 3),
+    (7, 2),
+    (6, None), (5, None), (4, None), (3, None), (1, None), (0, None),
     (11, None),  # over-cap (shouldn't happen but defensive)
 ])
 def test_position_pct_for(score, expected):
@@ -430,10 +430,13 @@ def test_position_pct_for(score, expected):
 
 
 def test_position_pct_brackets_constant():
-    """Sanity check: brackets dict matches v2 spec."""
+    """Sanity check: brackets dict matches post-7/10-gate spec."""
     assert POSITION_PCT_BRACKETS[10] == 5
-    assert POSITION_PCT_BRACKETS[7] == 3
-    assert POSITION_PCT_BRACKETS[5] == 2
+    assert POSITION_PCT_BRACKETS[9] == 3
+    assert POSITION_PCT_BRACKETS[8] == 3
+    assert POSITION_PCT_BRACKETS[7] == 2
+    assert 6 not in POSITION_PCT_BRACKETS
+    assert 5 not in POSITION_PCT_BRACKETS
 
 
 # ---------------------------------------------------------------------------

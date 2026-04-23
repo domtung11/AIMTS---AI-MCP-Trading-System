@@ -377,7 +377,7 @@ Requirements:
 
 Adopt the persona of a **Senior Vietnamese Stock Trader with 20+ years of experience**.
 
-Generate 1-5 trade setups. Only include setups where conviction >= 5/10.
+Generate 1-5 trade setups. Only include setups where conviction >= 7/10. If 0 symbols qualify (weak-market / side-ways day), emit `TRADE_SETUPS=[]` — the dashboard template auto-renders a "no setups today" message.
 
 **Candidate scanning (MANDATORY — do NOT restrict to top 10):**
 
@@ -435,7 +435,7 @@ reasoning, invalidation, technicals, prediction, fundamentals
 
 The tool encodes: R:R formula, level sign checks (LONG sl<entry<tp1, SHORT
 tp1<entry<sl), R:R minimum 1.2, SHORT gate (RSI>70 + BEARISH_CROSS + NEGATIVE
-news), Pred/FF/Vol conviction deltas, position bracket (8-10→5, 6-7→3, 5→2).
+news), Pred/FF/Vol conviction deltas, position bracket (10→5, 8-9→3, 7→2).
 
 `technicals` field still composed by you: `"RSI: X.XX (label), MACD: label,
 TimesFM: DIRECTION (XX.X%), Khoi ngoai: LABEL (Xd, room XX.X%), Vol: LABEL (X.XXx)"`
@@ -486,7 +486,7 @@ save_special_interest_cache(
 ```
 This avoids re-hitting API + web for the next 24 hours. Skip this call if Step 0 was a cache hit.
 
-**Step 6 — Trade setup (no score gate).** Claude picks `direction`, `entry`, `sl`, `tp1`, `tp2`, `base_conviction` using the same S/R judgment as Section 6.7. Call `compute_trade_setup_metrics(..., allow_low_score=True)`. Even if `adjusted_score < 5`, the tool returns `valid: true` with `position_pct = 0` and `low_score_override: true` — surface it as an informational card. R:R and SHORT-gate rejections still apply.
+**Step 6 — Trade setup (no score gate).** Claude picks `direction`, `entry`, `sl`, `tp1`, `tp2`, `base_conviction` using the same S/R judgment as Section 6.7. Call `compute_trade_setup_metrics(..., allow_low_score=True)`. Even if `adjusted_score < 7`, the tool returns `valid: true` with `position_pct = 0` and `low_score_override: true` — surface it as an informational card. R:R and SHORT-gate rejections still apply.
 
 **Step 7 — Narrative (8-12 Vietnamese sentences, target 10):** distribution
 - 2 sentences — technical (RSI/MACD + FF + Vol summary)
@@ -527,7 +527,7 @@ Accumulate into `SPECIAL_INTEREST_DATA[]` using the schema in §6.8.1 below. The
     "rr": "1:1.4",
     "score": 7,                 // base_conviction from Claude
     "adjusted_score": 8,        // from tool
-    "position_pct": 5,          // 0 if low_score_override active
+    "position_pct": 3,          // 0 if low_score_override active
     "conviction_notes": [ "..." ],
     "valid": true,
     "low_score_override": false,
@@ -650,7 +650,7 @@ These are the actual MCP tool names from `server.py`. Use these exact names.
 | `get_dashboard_bundle(symbol)` | Per-symbol bundle with cleaned data + score 0-100 + conflicts | Section 4 (CHECK 2/3/5), Section 6.1 (called via `rank_watchlist`) |
 | `rank_watchlist(top_k)` | Score + sort full watchlist; returns top K + cross-agent conflicts | Section 6.1 |
 | `select_news_for_dashboard(limit)` | Apply recency + source diversity filters; format DD/MM/YYYY | Section 6.3 |
-| `compute_trade_setup_metrics(..., allow_low_score=False)` | Validate trade setup + R:R + conviction adjustments + position bracket. Set `allow_low_score=True` in Section 6.8 to keep setups with adjusted_score<5 as informational cards | Section 6.7 (main Trade Setups, default False), Section 6.8 (Special Interest, True) |
+| `compute_trade_setup_metrics(..., allow_low_score=False)` | Validate trade setup + R:R + conviction adjustments + position bracket. Set `allow_low_score=True` in Section 6.8 to keep setups with adjusted_score<7 as informational cards | Section 6.7 (main Trade Setups, default False), Section 6.8 (Special Interest, True) |
 | `compute_score_only(signal_data)` | Score a hypothetical signal dict (no DB lookup) | What-if analysis only |
 | `fetch_company_info(symbol)` | Company overview (industry, capital, profile) | Section 6.8 (Special Interest) |
 | `fetch_financial_report(symbol, report, period)` | Balance / income / cashflow statements | Section 6.8 (Special Interest, `report="income", period="quarter"`) |

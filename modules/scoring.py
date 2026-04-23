@@ -35,11 +35,11 @@ ALIGNMENT_SCORES: dict = {4: 15, 3: 12, 2: 8, 1: 4, 0: 0}
 # R:R minimum threshold for valid trade setup (v2 Step 9)
 MIN_ACCEPTABLE_RR = 1.2
 
-# Position size brackets by conviction score (v2 Step 9)
+# Position size brackets by conviction score (v2 Step 9, post-7/10 gate)
 POSITION_PCT_BRACKETS: dict = {
-    10: 5, 9: 5, 8: 5,
-    7: 3, 6: 3,
-    5: 2,
+    10: 5,
+    9: 3, 8: 3,
+    7: 2,
 }
 
 # Conviction adjustment thresholds (v2 Step 9)
@@ -315,8 +315,8 @@ def compute_rr(
 def position_pct_for(score: int) -> Optional[int]:
     """Position size % from conviction score.
 
-    Returns 5/3/2 for score 8-10/6-7/5. Returns None for score < 5
-    (signals caller to discard the setup, per v2 line 358).
+    Returns 5/3/2 for score 10/8-9/7. Returns None for score < 7
+    (signals caller to discard the setup — edge-of-gate = smallest position).
     """
     return POSITION_PCT_BRACKETS.get(score)
 
