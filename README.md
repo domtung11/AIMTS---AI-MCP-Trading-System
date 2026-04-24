@@ -58,6 +58,7 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 │   Job 4: 15:02 ICT Mon–Fri  → news crawl (Sprint 4a)           │
 │   Job 5: 15:05 ICT Mon–Fri  → TimesFM predictions (Sprint 5a) │
 │   Job 6: every 30 min       → DB keepalive ping (SELECT 1)     │
+│   Job 7: every 15 min       → TimesFM keepalive (probe+spawn)  │
 │                                                                 │
 │   ┌──────────────┐   ┌──────────────┐   ┌──────────────────┐   │
 │   │  Vnstock API │   │ analyst.py   │   │  news crawler    │   │
