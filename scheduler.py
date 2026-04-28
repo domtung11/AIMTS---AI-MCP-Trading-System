@@ -232,6 +232,33 @@ def scheduled_news_crawl():
         logger.error(f"Scheduled news crawl raised an exception: {exc}", exc_info=True)
 
 
+def scheduled_retention_cleanup():
+    """Weekly DB retention prune. Runs Sundays at 04:00 ICT.
+
+    Prunes derived-signal + audit-log tables according to
+    modules.retention.RETENTION_DAYS. price_history and news_articles are
+    NOT touched (price_history is intrinsic; news has its own retention).
+    """
+    logger.info("=" * 60)
+    logger.info("Retention cleanup job triggered by scheduler")
+    logger.info("=" * 60)
+    try:
+        from modules.retention import prune_old_rows
+        result = prune_old_rows()
+        logger.info("-" * 60)
+        logger.info(f"Status        : {result.get('status', '').upper()}")
+        logger.info(f"Total deleted : {result.get('total_deleted', 0)} rows")
+        logger.info(f"Duration      : {result.get('duration_ms', 0)} ms")
+        for table, info in result.get("tables", {}).items():
+            logger.info(
+                f"  {table:<16}: {info.get('deleted', 0):>7d} rows  "
+                f"(retain {info.get('retention_days', '?')}d, {info.get('status', '?')})"
+            )
+        logger.info("-" * 60)
+    except Exception as exc:
+        logger.error(f"Scheduled retention cleanup raised an exception: {exc}", exc_info=True)
+
+
 if __name__ == "__main__":
     logger.info("=" * 60)
     logger.info("VnStock Scheduler starting")
@@ -290,6 +317,10 @@ if __name__ == "__main__":
         )
     elif _settings.timesfm_enabled:
         logger.info("TimesFM keepalive disabled (TIMESFM_KEEPALIVE_INTERVAL_MINUTES=0)")
+    if _settings.retention_enabled:
+        logger.info("Retention cleanup scheduled -- runs Sun 04:00 ICT")
+    else:
+        logger.info("Retention cleanup disabled (RETENTION_ENABLED=false)")
     logger.info("Press Ctrl+C to stop")
 
     # Build scheduler
@@ -401,6 +432,24 @@ if __name__ == "__main__":
             id="timesfm_keepalive",
             name="TimesFM Keepalive",
             misfire_grace_time=60,
+            coalesce=True,
+        )
+
+    # Job 8: Retention cleanup -- weekly Sunday 04:00 ICT.
+    # Prunes derived-signal + audit-log tables per modules.retention.RETENTION_DAYS.
+    # Sunday 04:00 = low-traffic; misfire grace 1h handles weekend power blips.
+    if _settings.retention_enabled:
+        scheduler.add_job(
+            scheduled_retention_cleanup,
+            trigger=CronTrigger(
+                hour=4,
+                minute=0,
+                timezone=ICT,
+                day_of_week="sun",
+            ),
+            id="retention_cleanup",
+            name="Retention Cleanup",
+            misfire_grace_time=3600,
             coalesce=True,
         )
 

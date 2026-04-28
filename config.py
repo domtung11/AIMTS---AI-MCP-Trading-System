@@ -69,6 +69,12 @@ class Settings(BaseSettings):
     volume_high_ratio: float = 1.5      # ratio >= 1.5x avg => BULLISH/BEARISH
     volume_strong_ratio: float = 2.0    # ratio >= 2.0x avg => STRONG_BULLISH/STRONG_BEARISH
 
+    # Retention cleanup (post-Sprint 5b.5 tech-debt cleanup tier 1)
+    # Weekly Sunday 04:00 ICT job that prunes derived-signal + audit-log tables.
+    # Per-table retention values live in modules/retention.RETENTION_DAYS.
+    # price_history and news_articles are NOT pruned by this job.
+    retention_enabled: bool = True
+
     # -- Convenience properties -----------------------------------------------
 
     @property
