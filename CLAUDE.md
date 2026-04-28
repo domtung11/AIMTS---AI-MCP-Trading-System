@@ -783,7 +783,7 @@ develop branch: d196f58 (14 commits ahead of main) — README Mac Mini M4 guide 
 ```
 
 **Pending:**
-- [ ] Update `holidays.json` with 2027 data (log warning currently active)
+- [x] Update `holidays.json` with 2027 data (done 2026-04-28 — also fixed 2026 errors: Hung Kings was wrongly listed as 2026-03-27 → corrected to 2026-04-27 comp Mon (lunar 10/3 = Sun 26/04); Quoc Khanh was 2/9+3/9 → corrected to 31/8+1/9+2/9 per HOSE official trading calendar. 2027 entries marked tentative pending Bo Noi vu nghi dinh (~Q4 2026); compensatory days for weekend overlaps now baked in.)
 - [x] Upgrade Python to 3.14 (done — vnstock_news + scipy now available)
 - [x] Run migration 004_news.sql on production DB (done)
 - [x] Run migration 005_predictions.sql on production DB (done)
