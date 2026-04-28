@@ -790,6 +790,7 @@ develop branch: d196f58 (14 commits ahead of main) — README Mac Mini M4 guide 
 - [x] Run migration 006_foreign_flow.sql on production DB (done)
 - [x] Run migration 007_volume_signals.sql on production DB (done)
 - [x] Add lxml to requirements.txt (done)
+- [x] First formal architecture doc landed: [docs/architecture-aimts-2026-04-28.md](docs/architecture-aimts-2026-04-28.md) (BMAD Phase 3 retrospective; v0.8.5-dev; 36 MCP tools / 21 modules / 7 migrations / 10 NFRs with code citations; condensed ~6.2K words / ~13 pages)
 - [ ] Merge develop → main (14 commits: Sprint 5b.5 renderers + orchestrator v5 + prompts v3 + si_cache + 5 Sprint 7 MCP tools + TimesFM launcher + foreign-flow realtime fix + bootstrap CLI + Mac M4 guide)
 - [ ] Tag releases on main after merge — v0.4.0 (Sprint 4 news+Telegram), v0.5.0 (Sprint 5a TimesFM), v0.6.0 (Sprint 6a foreign flow), v0.7.0 (Sprint 6b volume confirmation), v0.8.0 (Sprint 7 calculation offload), v0.8.5 (Sprint 5b.5 data-layer split). Only v0.3.0 and v0.3.1 exist currently.
 
