@@ -67,27 +67,8 @@ root_logger.addHandler(file_handler)
 logger = logging.getLogger("scheduler")
 
 # -- Imports -------------------------------------------------------------------
-from modules.auth import startup, get_db_connection  # noqa: E402
+from modules.auth import startup  # noqa: E402
 from config import get_settings  # noqa: E402
-
-
-def _run_migration_002() -> None:
-    """Apply migrations/002_scheduler.sql if not already applied."""
-    sql_path = Path(__file__).parent / "migrations" / "002_scheduler.sql"
-    if not sql_path.exists():
-        logger.warning("migrations/002_scheduler.sql not found -- skipping")
-        return
-    sql = sql_path.read_text(encoding="utf-8")
-    try:
-        with get_db_connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute(sql)
-            conn.commit()
-        logger.info("Migration 002 applied (or already exists)")
-    except Exception as exc:
-        logger.error(f"Migration 002 failed: {exc}")
-        raise
-
 
 from apscheduler.schedulers.blocking import BlockingScheduler  # noqa: E402
 from apscheduler.triggers.cron import CronTrigger             # noqa: E402
@@ -257,11 +238,8 @@ if __name__ == "__main__":
     logger.info(f"Log file    : {LOG_FILE}")
     logger.info("=" * 60)
 
-    # Auth + DB init (migrations 001)
+    # Auth + DB init (runs all migrations via init_db -> glob('*.sql'))
     startup()
-
-    # Migration 002 (scheduler_run table)
-    _run_migration_002()
 
     # Fix 1: Start TimesFM on scheduler boot so it's available all day,
     # not just after the 15:10 warmup. Closes the "scheduler up since
