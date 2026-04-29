@@ -67,27 +67,8 @@ root_logger.addHandler(file_handler)
 logger = logging.getLogger("scheduler")
 
 # -- Imports -------------------------------------------------------------------
-from modules.auth import startup, get_db_connection  # noqa: E402
+from modules.auth import startup  # noqa: E402
 from config import get_settings  # noqa: E402
-
-
-def _run_migration_002() -> None:
-    """Apply migrations/002_scheduler.sql if not already applied."""
-    sql_path = Path(__file__).parent / "migrations" / "002_scheduler.sql"
-    if not sql_path.exists():
-        logger.warning("migrations/002_scheduler.sql not found -- skipping")
-        return
-    sql = sql_path.read_text(encoding="utf-8")
-    try:
-        with get_db_connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute(sql)
-            conn.commit()
-        logger.info("Migration 002 applied (or already exists)")
-    except Exception as exc:
-        logger.error(f"Migration 002 failed: {exc}")
-        raise
-
 
 from apscheduler.schedulers.blocking import BlockingScheduler  # noqa: E402
 from apscheduler.triggers.cron import CronTrigger             # noqa: E402
@@ -251,17 +232,41 @@ def scheduled_news_crawl():
         logger.error(f"Scheduled news crawl raised an exception: {exc}", exc_info=True)
 
 
+def scheduled_retention_cleanup():
+    """Weekly DB retention prune. Runs Sundays at 04:00 ICT.
+
+    Prunes derived-signal + audit-log tables according to
+    modules.retention.RETENTION_DAYS. price_history and news_articles are
+    NOT touched (price_history is intrinsic; news has its own retention).
+    """
+    logger.info("=" * 60)
+    logger.info("Retention cleanup job triggered by scheduler")
+    logger.info("=" * 60)
+    try:
+        from modules.retention import prune_old_rows
+        result = prune_old_rows()
+        logger.info("-" * 60)
+        logger.info(f"Status        : {result.get('status', '').upper()}")
+        logger.info(f"Total deleted : {result.get('total_deleted', 0)} rows")
+        logger.info(f"Duration      : {result.get('duration_ms', 0)} ms")
+        for table, info in result.get("tables", {}).items():
+            logger.info(
+                f"  {table:<16}: {info.get('deleted', 0):>7d} rows  "
+                f"(retain {info.get('retention_days', '?')}d, {info.get('status', '?')})"
+            )
+        logger.info("-" * 60)
+    except Exception as exc:
+        logger.error(f"Scheduled retention cleanup raised an exception: {exc}", exc_info=True)
+
+
 if __name__ == "__main__":
     logger.info("=" * 60)
     logger.info("VnStock Scheduler starting")
     logger.info(f"Log file    : {LOG_FILE}")
     logger.info("=" * 60)
 
-    # Auth + DB init (migrations 001)
+    # Auth + DB init (runs all migrations via init_db -> glob('*.sql'))
     startup()
-
-    # Migration 002 (scheduler_run table)
-    _run_migration_002()
 
     # Fix 1: Start TimesFM on scheduler boot so it's available all day,
     # not just after the 15:10 warmup. Closes the "scheduler up since
@@ -312,6 +317,10 @@ if __name__ == "__main__":
         )
     elif _settings.timesfm_enabled:
         logger.info("TimesFM keepalive disabled (TIMESFM_KEEPALIVE_INTERVAL_MINUTES=0)")
+    if _settings.retention_enabled:
+        logger.info("Retention cleanup scheduled -- runs Sun 04:00 ICT")
+    else:
+        logger.info("Retention cleanup disabled (RETENTION_ENABLED=false)")
     logger.info("Press Ctrl+C to stop")
 
     # Build scheduler
@@ -423,6 +432,24 @@ if __name__ == "__main__":
             id="timesfm_keepalive",
             name="TimesFM Keepalive",
             misfire_grace_time=60,
+            coalesce=True,
+        )
+
+    # Job 8: Retention cleanup -- weekly Sunday 04:00 ICT.
+    # Prunes derived-signal + audit-log tables per modules.retention.RETENTION_DAYS.
+    # Sunday 04:00 = low-traffic; misfire grace 1h handles weekend power blips.
+    if _settings.retention_enabled:
+        scheduler.add_job(
+            scheduled_retention_cleanup,
+            trigger=CronTrigger(
+                hour=4,
+                minute=0,
+                timezone=ICT,
+                day_of_week="sun",
+            ),
+            id="retention_cleanup",
+            name="Retention Cleanup",
+            misfire_grace_time=3600,
             coalesce=True,
         )
 

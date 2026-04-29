@@ -163,15 +163,26 @@ class TestPredictSymbol:
         assert result["status"] == "disabled"
 
     def test_not_enough_data(self, monkeypatch):
+        """predict_symbol bails with insufficient_history; no side-effecting fetch.
+
+        Pre-cleanup-tier-1 this used to silently auto-backfill via vnstock and
+        only return an error if backfill failed. Now predictions are read-only.
+        """
         mock_settings = MagicMock()
         mock_settings.timesfm_enabled = True
         mock_settings.timesfm_forecast_horizon = 5
         monkeypatch.setattr("modules.predictor.get_settings", lambda: mock_settings)
         monkeypatch.setattr("modules.predictor.fetch_ohlcv", lambda s, days: [{"close": 10}] * 5)
+        # Sentinel: any fetch attempt fails the test — predictions must NOT fetch.
+        def _no_fetch_allowed(*a, **kw):
+            raise AssertionError("predict_symbol must not call fetch_price_history; use ensure_price_history explicitly")
+        monkeypatch.setattr("modules.fetcher.fetch_price_history", _no_fetch_allowed)
         from modules.predictor import predict_symbol
         result = predict_symbol("VCB")
-        assert result["status"] == "error"
-        assert "Not enough" in result["reason"]
+        assert result["status"] == "insufficient_history"
+        assert result["rows_found"] == 5
+        assert result["rows_required"] == 100
+        assert "ensure_price_history" in result["reason"]
 
     def test_success(self, monkeypatch):
         mock_settings = MagicMock()
@@ -281,6 +292,126 @@ class TestPredictBatch:
         result = predict_batch(["VCB"])
         assert result["status"] == "ok"
         assert result["success"] == 1
+
+
+# ---------------------------------------------------------------------------
+# predictor.py — ensure_price_history (explicit backfill helper)
+# ---------------------------------------------------------------------------
+
+class TestEnsurePriceHistory:
+    """Tests for predictor.ensure_price_history().
+
+    This helper replaces the silent auto-backfill that used to live inside
+    predict_symbol / predict_batch. It is now an explicit, named operation
+    that callers (onboarding flows, ad-hoc CLIs) opt into. Predictions
+    themselves never call it.
+    """
+
+    def test_already_sufficient_no_fetch(self, monkeypatch):
+        """Rows >= MIN_ROWS in DB -> no vnstock fetch attempted."""
+        from modules.predictor import MIN_ROWS
+        # Return MIN_ROWS rows so backfill is unnecessary
+        monkeypatch.setattr(
+            "modules.predictor.fetch_ohlcv",
+            lambda s, days: [{"close": 10.0}] * MIN_ROWS,
+        )
+        # Sentinel: vnstock must NOT be called
+        def _no_fetch(*a, **kw):
+            raise AssertionError("vnstock fetch_price_history must not run when rows>=MIN_ROWS")
+        monkeypatch.setattr("modules.fetcher.fetch_price_history", _no_fetch)
+        from modules.predictor import ensure_price_history
+        result = ensure_price_history("VCB")
+        assert result["status"] == "ok"
+        assert result["fetched"] is False
+        assert result["rows_before"] == MIN_ROWS
+        assert result["rows_after"] == MIN_ROWS
+
+    def test_backfills_when_short(self, monkeypatch):
+        """Rows < MIN_ROWS in DB -> fetch + upsert + recount; status=ok."""
+        from modules.predictor import MIN_ROWS
+        # First fetch_ohlcv call returns 5 rows; second (post-upsert) returns 200
+        call_count = {"n": 0}
+        def _fetch_seq(s, days):
+            call_count["n"] += 1
+            return [{"close": 10.0}] * (5 if call_count["n"] == 1 else 200)
+        monkeypatch.setattr("modules.predictor.fetch_ohlcv", _fetch_seq)
+        # Mock vnstock fetch to return a non-empty DataFrame
+        import pandas as pd
+        df = pd.DataFrame([{"time": "2026-01-01", "open": 10, "high": 11, "low": 9,
+                            "close": 10.5, "volume": 1000}] * 200)
+        monkeypatch.setattr("modules.fetcher.fetch_price_history",
+                            lambda symbol, start, end: df)
+        upsert_called = {"n": 0}
+        def _fake_upsert(df_arg, symbol_arg):
+            upsert_called["n"] += 1
+        monkeypatch.setattr("modules.predictor.upsert_price_history", _fake_upsert)
+        from modules.predictor import ensure_price_history
+        result = ensure_price_history("VCB")
+        assert result["status"] == "ok"
+        assert result["fetched"] is True
+        assert result["rows_before"] == 5
+        assert result["rows_after"] == 200
+        assert upsert_called["n"] == 1
+
+    def test_partial_when_backfill_short(self, monkeypatch):
+        """Backfill loaded SOME rows but still below MIN_ROWS -> status=partial."""
+        from modules.predictor import MIN_ROWS
+        call_count = {"n": 0}
+        def _fetch_seq(s, days):
+            call_count["n"] += 1
+            return [{"close": 10.0}] * (5 if call_count["n"] == 1 else 50)
+        monkeypatch.setattr("modules.predictor.fetch_ohlcv", _fetch_seq)
+        import pandas as pd
+        df = pd.DataFrame([{"close": 10.5}] * 50)
+        monkeypatch.setattr("modules.fetcher.fetch_price_history",
+                            lambda symbol, start, end: df)
+        monkeypatch.setattr("modules.predictor.upsert_price_history", lambda d, s: None)
+        from modules.predictor import ensure_price_history
+        result = ensure_price_history("NEW")
+        assert result["status"] == "partial"
+        assert result["rows_after"] == 50
+        assert result["rows_after"] < MIN_ROWS
+        assert "MIN_ROWS" in result["reason"]
+
+    def test_empty_dataframe_returns_error(self, monkeypatch):
+        """Vnstock returned empty DataFrame -> status=error, fetched=True."""
+        monkeypatch.setattr(
+            "modules.predictor.fetch_ohlcv",
+            lambda s, days: [{"close": 10.0}] * 5,
+        )
+        import pandas as pd
+        monkeypatch.setattr("modules.fetcher.fetch_price_history",
+                            lambda symbol, start, end: pd.DataFrame())
+        from modules.predictor import ensure_price_history
+        result = ensure_price_history("DEAD")
+        assert result["status"] == "error"
+        assert result["fetched"] is True
+        assert "empty" in result["reason"].lower()
+
+    def test_fetch_exception_returns_error(self, monkeypatch):
+        """Vnstock fetch raises -> status=error, reason carries exception text."""
+        monkeypatch.setattr(
+            "modules.predictor.fetch_ohlcv",
+            lambda s, days: [{"close": 10.0}] * 5,
+        )
+        def _boom(symbol, start, end):
+            raise RuntimeError("vnstock connection refused")
+        monkeypatch.setattr("modules.fetcher.fetch_price_history", _boom)
+        from modules.predictor import ensure_price_history
+        result = ensure_price_history("BOOM")
+        assert result["status"] == "error"
+        assert "vnstock connection refused" in result["reason"]
+
+    def test_returns_lookback_days_in_result(self, monkeypatch):
+        """Caller-supplied lookback_days is echoed back in the result dict."""
+        from modules.predictor import MIN_ROWS
+        monkeypatch.setattr(
+            "modules.predictor.fetch_ohlcv",
+            lambda s, days: [{"close": 10.0}] * MIN_ROWS,
+        )
+        from modules.predictor import ensure_price_history
+        result = ensure_price_history("VCB", lookback_days=730)
+        assert result["lookback_days"] == 730
 
 
 # ---------------------------------------------------------------------------

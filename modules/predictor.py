@@ -44,18 +44,114 @@ def check_service_health() -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Explicit price-history backfill (replaces the old silent auto-backfill
+# that lived inside predict_symbol / predict_batch). Predictions no longer
+# trigger a fetch — callers (onboarding, ad-hoc CLI flows) call this
+# explicitly when they need to populate the DB before predicting.
+# ---------------------------------------------------------------------------
+
+def ensure_price_history(symbol: str, lookback_days: int = LOOKBACK_DAYS) -> dict:
+    """Make sure ``symbol`` has at least MIN_ROWS of OHLCV in price_history.
+
+    If the DB already has enough, this is a cheap row count + return. If not,
+    fetches up to ``lookback_days`` of history from vnstock and upserts it,
+    then re-counts.
+
+    This is the explicit, named replacement for the silent auto-backfill that
+    used to live inside ``predict_symbol`` and ``predict_batch``. Predictions
+    are now read-only against price_history; callers that want backfill must
+    call this function (or use ``add_to_watchlist`` / ``scripts/bootstrap.py``,
+    both of which run the heavier ``onboarding.onboard_symbol`` flow).
+
+    Args:
+        symbol:        Stock ticker (e.g. 'VCB').
+        lookback_days: Calendar days of history to fetch when backfilling.
+
+    Returns:
+        Dict with keys:
+          - status: 'ok' (rows_after >= MIN_ROWS),
+                    'partial' (some rows but still < MIN_ROWS),
+                    'error' (fetch failed).
+          - rows_before, rows_after, lookback_days.
+          - fetched: True iff a vnstock fetch was attempted.
+          - reason (only on 'error' or 'partial').
+    """
+    rows_before = len(fetch_ohlcv(symbol, days=lookback_days))
+    if rows_before >= MIN_ROWS:
+        return {
+            "status": "ok",
+            "rows_before": rows_before,
+            "rows_after": rows_before,
+            "lookback_days": lookback_days,
+            "fetched": False,
+        }
+
+    logger.info(
+        "ensure_price_history: backfilling %s (%d rows, need %d+)",
+        symbol, rows_before, MIN_ROWS,
+    )
+    try:
+        from modules.fetcher import fetch_price_history as _fetch_from_api
+
+        end_date = datetime.now().strftime("%Y-%m-%d")
+        start_date = (datetime.now() - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+        df = _fetch_from_api(symbol, start=start_date, end=end_date)
+        if df is None or df.empty:
+            return {
+                "status": "error",
+                "reason": f"Vnstock returned empty DataFrame for {symbol}",
+                "rows_before": rows_before,
+                "rows_after": rows_before,
+                "lookback_days": lookback_days,
+                "fetched": True,
+            }
+        upsert_price_history(df, symbol)
+        rows_after = len(fetch_ohlcv(symbol, days=lookback_days))
+        status = "ok" if rows_after >= MIN_ROWS else "partial"
+        result = {
+            "status": status,
+            "rows_before": rows_before,
+            "rows_after": rows_after,
+            "lookback_days": lookback_days,
+            "fetched": True,
+        }
+        if status == "partial":
+            result["reason"] = (
+                f"Backfill loaded {rows_after - rows_before} rows but still "
+                f"below MIN_ROWS={MIN_ROWS} (vnstock may not have older history)"
+            )
+        return result
+    except Exception as exc:
+        logger.warning("ensure_price_history(%s) fetch failed: %s", symbol, exc)
+        return {
+            "status": "error",
+            "reason": str(exc),
+            "rows_before": rows_before,
+            "rows_after": rows_before,
+            "lookback_days": lookback_days,
+            "fetched": False,
+        }
+
+
+# ---------------------------------------------------------------------------
 # Single symbol prediction
 # ---------------------------------------------------------------------------
 
 def predict_symbol(symbol: str, horizon: int = 0) -> dict:
     """Fetch OHLCV from DB, call TimesFM service, store + return result.
 
+    Read-only with respect to price_history: if the DB does not have at least
+    MIN_ROWS of OHLCV for ``symbol``, this returns ``status='insufficient_history'``
+    instead of side-effecting a vnstock fetch. To populate the DB explicitly,
+    call ``ensure_price_history(symbol)`` or onboard via ``add_to_watchlist``.
+
     Args:
         symbol: Stock ticker (e.g. 'VCB').
         horizon: Forecast days (0 = use config default).
 
     Returns:
-        Dict with forecasts, direction, confidence — or error dict.
+        Dict with forecasts, direction, confidence — or status dict
+        ('disabled' / 'insufficient_history' / 'unreachable' / 'error').
     """
     settings = get_settings()
     if not settings.timesfm_enabled:
@@ -64,32 +160,18 @@ def predict_symbol(symbol: str, horizon: int = 0) -> dict:
     if horizon <= 0:
         horizon = settings.timesfm_forecast_horizon
 
-    # Fetch close prices from DB
     rows = fetch_ohlcv(symbol, days=LOOKBACK_DAYS)
     if len(rows) < MIN_ROWS:
-        # Auto-backfill: fetch ~1 year from Vnstock API and store in DB
-        logger.info(
-            "Auto-backfilling price history for %s (%d rows, need %d)",
-            symbol, len(rows), MIN_ROWS,
-        )
-        try:
-            from modules.fetcher import fetch_price_history as _fetch_from_api
-
-            end_date = datetime.now().strftime("%Y-%m-%d")
-            start_date = (datetime.now() - timedelta(days=LOOKBACK_DAYS)).strftime("%Y-%m-%d")
-            df = _fetch_from_api(symbol, start=start_date, end=end_date)
-            if df is not None and not df.empty:
-                upsert_price_history(df, symbol)
-                rows = fetch_ohlcv(symbol, days=LOOKBACK_DAYS)
-                logger.info("Backfill complete for %s: now %d rows", symbol, len(rows))
-        except Exception as exc:
-            logger.warning("Auto-backfill failed for %s: %s", symbol, exc)
-
-        if len(rows) < MIN_ROWS:
-            return {
-                "status": "error",
-                "reason": f"Not enough price history for {symbol} ({len(rows)} rows, need {MIN_ROWS}+)",
-            }
+        return {
+            "status": "insufficient_history",
+            "reason": (
+                f"Only {len(rows)} OHLCV rows for {symbol}; need {MIN_ROWS}+. "
+                f"Run add_to_watchlist (auto-onboards) or call "
+                f"ensure_price_history({symbol!r}) first."
+            ),
+            "rows_found": len(rows),
+            "rows_required": MIN_ROWS,
+        }
 
     close_prices = [float(r["close"]) for r in rows]
 
@@ -154,22 +236,10 @@ def predict_batch(symbols: list[str], horizon: int = 0) -> dict:
     for symbol in symbols:
         rows = fetch_ohlcv(symbol, days=LOOKBACK_DAYS)
         if len(rows) < MIN_ROWS:
-            # Auto-backfill before skipping
-            try:
-                from modules.fetcher import fetch_price_history as _fetch_from_api
-
-                end_date = datetime.now().strftime("%Y-%m-%d")
-                start_date = (datetime.now() - timedelta(days=LOOKBACK_DAYS)).strftime("%Y-%m-%d")
-                df = _fetch_from_api(symbol, start=start_date, end=end_date)
-                if df is not None and not df.empty:
-                    upsert_price_history(df, symbol)
-                    rows = fetch_ohlcv(symbol, days=LOOKBACK_DAYS)
-                    logger.info("Batch backfill complete for %s: now %d rows", symbol, len(rows))
-            except Exception as exc:
-                logger.warning("Batch backfill failed for %s: %s", symbol, exc)
-
-        if len(rows) < MIN_ROWS:
-            skipped.append({"symbol": symbol, "reason": f"Only {len(rows)} rows"})
+            skipped.append({
+                "symbol": symbol,
+                "reason": f"insufficient_history: {len(rows)} rows, need {MIN_ROWS}+",
+            })
             continue
         close_prices = [float(r["close"]) for r in rows]
         batch_items.append({
