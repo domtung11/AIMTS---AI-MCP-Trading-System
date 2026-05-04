@@ -1,6 +1,6 @@
 # AI MCP Trading System (AIMTS)
 
-> Automated stock data pipeline for the Vietnamese market — built on MCP (Model Context Protocol), integrated with Vnstock Gold API, PostgreSQL, and Claude Desktop.
+> Automated stock data pipeline for the Vietnamese market — built on MCP (Model Context Protocol), integrated with Vnstock Gold API, PostgreSQL, and OpenCode (DeepSeek V4 Pro).
 
 **Project:** AI MCP Trading System | **Owner:** ATG
 **Developer:** Tùng (Do Manh Tung) | **CEO / Stakeholder:** Vũ Quang Thụy (ATG)
@@ -39,8 +39,8 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 1. **At `SCHEDULER_EOD_TIME` (default 15:00, deployment 15:15) every trading day** — `scheduler.py` automatically detects and backfills any missing data from the last 7 days (gap-fill), then fetches today's EOD price data for all 32 watchlist symbols, computes RSI and MACD signals (with `force=True`), fetches foreign flow data, computes volume confirmation signals, and stores everything in PostgreSQL. Holidays and weekends are skipped automatically.
 2. **EOD + 2 min** — the scheduler crawls financial news from cafef, vietstock, and vneconomy, matching articles to watchlist symbols.
 3. **EOD + 5 min** — the scheduler runs TimesFM AI predictions for all watchlist symbols (5-day forecast with confidence intervals).
-4. **After all jobs complete** — the analyst opens Claude Desktop, runs a prompt, and Claude synthesizes price data, signals, foreign flow, volume, news, and predictions from the database into a structured report.
-5. **One command** — the analyst reviews and instructs Claude to push the report to a Telegram group via `send_telegram` MCP tool.
+4. **After all jobs complete** — the analyst opens OpenCode, runs a prompt, and the AI synthesizes price data, signals, foreign flow, volume, news, and predictions from the database into a structured report.
+5. **One command** — the analyst reviews and instructs OpenCode to push the report to a Telegram group via `send_telegram` MCP tool.
 
 **Result:** ~10 minutes of human intervention per day. Everything else is automated.
 
@@ -87,9 +87,9 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
               ┌───────────────┘  (after 15:05)
               ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│                 USER + CLAUDE DESKTOP                           │
+│                 USER + OPENCODE (DeepSeek V4 Pro)               │
 │                                                                 │
-│   Analyst ──▶ Claude Desktop ──▶ Reads from PostgreSQL          │
+│   Analyst ──▶ OpenCode ──▶ Reads from PostgreSQL                │
 │                    │                                            │
 │                    ▼                                            │
 │             Synthesized report (prices + signals + news)        │
@@ -101,10 +101,10 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-**Transport:** Claude Desktop connects to `server.py` via **MCP STDIO transport** — no network port required.
+**Transport:** OpenCode connects to `server.py` via **MCP STDIO transport** — no network port required.
 
 **Three independent processes:**
-- `server.py` — launched automatically by Claude Desktop on startup
+- `server.py` — launched automatically by OpenCode on startup
 - `scheduler.py` — must be started separately in a dedicated terminal; shares only PostgreSQL and `watchlist.json` with `server.py`, never shares RAM
 - `timesfm-service/` — optional TimesFM prediction microservice at `localhost:8100`; started via `start_with_timesfm.py` or independently
 
@@ -134,7 +134,7 @@ AIMTS automates the full daily research cycle for Vietnamese stock market analys
 
 | Component | Technology | Version / Notes |
 |-----------|-----------|-----------------|
-| AI orchestration | Claude Desktop (MCP client) | Latest |
+| AI orchestration | OpenCode (MCP client) with DeepSeek V4 Pro | Latest |
 | MCP framework | FastMCP | Latest |
 | Stock data (free) | vnstock | v3.5.0 |
 | Stock data (Gold) | vnstock_data | v3.0.0 — Bronze+ tier, mandatory `source=` param |
@@ -347,7 +347,7 @@ vnstock-mcp/
 
 ## 6. MCP Tools Reference
 
-All 36 tools are accessible from Claude Desktop after server setup.
+All 36 tools are accessible from OpenCode after server setup.
 
 ### Sprint 1 — Core Data Tools (7 tools)
 
@@ -419,19 +419,19 @@ All 36 tools are accessible from Claude Desktop after server setup.
 
 ### Sprint 7 — Calculation Offload Tools (5 tools)
 
-Move dashboard math out of Claude prompts into local Python. Saves tokens; keeps Claude focused on narrative + judgment. See `prompts/aimts_dashboard_prompt_v2.md` and `prompts/aimts_orchestrator_v4.md` for usage.
+Move dashboard math out of LLM prompts into local Python. Saves tokens; keeps the AI focused on narrative + judgment. See `prompts/aimts_dashboard_prompt_v2.md` and `prompts/aimts_orchestrator_v4.md` for usage.
 
 | Tool | Description |
 |------|-------------|
 | `get_dashboard_bundle(symbol)` | Per-symbol bundle: raw + derived score 0-100 + score_breakdown + alignment_detail + conflicts (13 rules) + validation_status + short_gate_tech_pass. Calls internal helpers directly (no JSON round-trip via `analyze_symbol`). |
 | `rank_watchlist(symbols, top_k)` | Score full watchlist (calls bundle for each), sort by score desc, return top_k. Surfaces cross-agent disagreement conflicts (rule 14). |
 | `select_news_for_dashboard(limit)` | Apply v2 Step 5 mechanical filters: Pass 1 recency (48h→72h→7d), Pass 2 source diversity (max 4/source), format `published_at` as DD/MM/YYYY HH:MM, attach `matched_symbol`. |
-| `compute_trade_setup_metrics(symbol, direction, entry, sl, tp1, tp2, base_conviction, allow_low_score=False, ...)` | Validate trade setup levels + R:R + conviction adjustments (Pred/FF/Vol ±1) + position bracket (10→5%, 8-9→3%, 7→2%) + SHORT gate. Claude picks levels; tool runs the math. `allow_low_score=True` (Special Interest deep-dive) keeps setups with adjusted_score<7 as valid informational cards (position_pct=0, R:R + SHORT gates still enforced). |
+| `compute_trade_setup_metrics(symbol, direction, entry, sl, tp1, tp2, base_conviction, allow_low_score=False, ...)` | Validate trade setup levels + R:R + conviction adjustments (Pred/FF/Vol ±1) + position bracket (10→5%, 8-9→3%, 7→2%) + SHORT gate. The AI picks levels; tool runs the math. `allow_low_score=True` (Special Interest deep-dive) keeps setups with adjusted_score<7 as valid informational cards (position_pct=0, R:R + SHORT gates still enforced). |
 | `compute_score_only(signal_data)` | Score a hypothetical signal dict (no DB lookup). Backward-compat / what-if analysis. |
 
 ### Sprint 5b.5 — Dashboard Rendering + Special Interest Cache (3 tools)
 
-Data-layer split. Claude assembles only the 10 dashboard data constants (~5KB); the server injects them into `renderers/template.html` and writes both the HTML file and a companion JSON archive. Saves ~23K output tokens per dashboard run vs v2/v4 (which emitted ~88KB inline HTML). The 2 `*_special_interest_cache` tools power the 24h deep-dive cache used by prompts v3/v5.
+Data-layer split. The AI assembles only the 10 dashboard data constants (~5KB); the server injects them into `renderers/template.html` and writes both the HTML file and a companion JSON archive. Saves ~23K output tokens per dashboard run vs v2/v4 (which emitted ~88KB inline HTML). The 2 `*_special_interest_cache` tools power the 24h deep-dive cache used by prompts v3/v5.
 
 | Tool | Description |
 |------|-------------|
@@ -557,8 +557,9 @@ Before setup, ensure you have:
 
 - **Python 3.14** (or 3.11+) installed and on PATH
 - **PostgreSQL v18** installed and running locally
-- **Claude Desktop** installed — [download here](https://claude.ai/download)
+- **OpenCode** installed — [download here](https://opencode.ai/download)
 - **Vnstock Gold API key** — provided by project stakeholder (Vũ Quang Thụy)
+- **DeepSeek API key** — create one at [platform.deepseek.com](https://platform.deepseek.com/)
 - **Git** installed
 
 > ⚠️ **Windows only:** All commands in this guide use PowerShell with full absolute paths. Do not use bash, Command Prompt, or bare `python`/`pip` — these may resolve to the wrong Python installation.
@@ -663,38 +664,49 @@ ALTER TABLE volume_signals OWNER TO vnstock;
 
 > ⚠️ Each migration file must include `ALTER TABLE ... OWNER TO vnstock`. If adding future migrations, follow this pattern.
 
-### Step 7 — Configure Claude Desktop
+### Step 7 — Configure OpenCode
 
-Open the Claude Desktop config file in Notepad:
-
-```powershell
-notepad "$env:APPDATA\Claude\claude_desktop_config.json"
-```
-
-Set the content to (adjust username and path — note the venv is now inside the project folder):
+OpenCode's MCP servers and model are configured in `opencode.json` at the project root. Create or edit this file:
 
 ```json
 {
-  "mcpServers": {
+  "$schema": "https://opencode.ai/config.json",
+  "model": "deepseek/deepseek-v4-pro",
+  "mcp": {
     "vnstock": {
-      "command": "C:\\Users\\<YourUsername>\\path\\to\\vnstock-mcp\\.venv\\Scripts\\python.exe",
-      "args": ["C:\\Users\\<YourUsername>\\path\\to\\vnstock-mcp\\server.py"]
+      "type": "local",
+      "command": [
+        "C:\\Users\\<YourUsername>\\path\\to\\vnstock-mcp\\.venv\\Scripts\\python.exe",
+        "C:\\Users\\<YourUsername>\\path\\to\\vnstock-mcp\\server.py"
+      ],
+      "enabled": true,
+      "timeout": 60000,
+      "environment": {
+        "PYTHONUNBUFFERED": "1"
+      }
     }
   }
 }
 ```
 
-> ⚠️ Save as **UTF-8 without BOM** — use Notepad, never PowerShell `Out-File` (which adds a BOM character that breaks JSON parsing).
+> **With TimesFM predictions:** Replace `server.py` with `start_with_timesfm.py` in the command array. This wrapper starts the TimesFM microservice as a background process before launching the MCP server. If TimesFM is already running or its venv is missing, it silently skips and proceeds with the MCP server only.
 
-> **With TimesFM predictions:** Replace `server.py` with `start_with_timesfm.py` in the `args` array. This wrapper starts the TimesFM microservice as a background process before launching the MCP server. If TimesFM is already running or its venv is missing, it silently skips and proceeds with the MCP server only.
+#### Connect DeepSeek API key
 
-Restart Claude Desktop completely. The vnstock MCP tools should now appear.
+Start OpenCode in the project directory and configure the DeepSeek provider:
+
+1. Run `opencode` from the project root.
+2. Type `/connect` → select **DeepSeek** from the provider list.
+3. Enter your **DeepSeek API key** (created from [platform.deepseek.com](https://platform.deepseek.com/)).
+4. Type `/models` → select **DeepSeek V4 Pro**.
+
+OpenCode stores the API key securely in `~/.local/share/opencode/auth.json`. The vnstock MCP tools will now appear as available tools.
 
 > 🛠️ **Fresh machine?** If this is the first install and `price_history` is empty, run the bootstrap script before starting the scheduler — see [Section 9.2: First-time data bootstrap](#92-first-time-data-bootstrap).
 
 ### Step 8 — Verify the connection
 
-In Claude Desktop, type:
+In OpenCode, type:
 
 ```
 Get cache status for VCB
@@ -706,7 +718,7 @@ If it returns a response (even "no data yet") without errors, the MCP connection
 
 ## 9.1 Deploying to Mac Mini M4
 
-This section is a complete, from-scratch deployment guide for Apple Silicon Macs (tested on **Mac Mini M4, macOS 15 Sequoia**). It covers all 13 steps — system deps, DB, venv, Vnstock Gold, TimesFM, Claude Desktop + Claude Code MCP registration, scheduler with `caffeinate`, and a first-day smoke test.
+This section is a complete, from-scratch deployment guide for Apple Silicon Macs (tested on **Mac Mini M4, macOS 15 Sequoia**). It covers all 13 steps — system deps, DB, venv, Vnstock Gold, TimesFM, OpenCode MCP registration, scheduler with `caffeinate`, and a first-day smoke test.
 
 ### Prerequisites (Mac)
 
@@ -714,8 +726,8 @@ This section is a complete, from-scratch deployment guide for Apple Silicon Macs
 - [**Homebrew**](https://brew.sh) — `/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"`
 - **Xcode Command Line Tools** — `xcode-select --install` (provides `git` and compiler toolchain)
 - **Vnstock Gold API key** from the project stakeholder
-- **[Claude Code](https://claude.com/claude-code)** installed (required for `/generate-dashboard` workflow)
-- **Claude Desktop** ([download](https://claude.ai/download)) — optional, only needed if you want the fallback manual-paste workflow
+- **DeepSeek API key** — create one at [platform.deepseek.com](https://platform.deepseek.com/)
+- **[OpenCode](https://opencode.ai/download)** installed (`brew install anomalyco/tap/opencode`)
 
 ### Step M1 — Install system dependencies via Homebrew
 
@@ -852,68 +864,64 @@ Fill in, at minimum:
 
 Save with `Ctrl+O, Enter, Ctrl+X`. `nano` saves as UTF-8 without BOM by default — do **not** use a word processor.
 
-### Step M9 — Configure Claude Desktop (fallback workflow only)
+### Step M9 — Configure OpenCode
 
-> ⏭️ **Skip this step** if you only plan to use Claude Code + `/generate-dashboard`. Claude Desktop is only needed for the legacy manual-paste workflow.
-
-Claude Desktop config path on macOS:
+Create or edit `opencode.json` at the project root:
 
 ```bash
-mkdir -p "$HOME/Library/Application Support/Claude"
-nano "$HOME/Library/Application Support/Claude/claude_desktop_config.json"
+nano opencode.json
 ```
 
 Paste (replace `<yourname>` with your macOS username):
 
 ```json
 {
-  "mcpServers": {
+  "$schema": "https://opencode.ai/config.json",
+  "model": "deepseek/deepseek-v4-pro",
+  "mcp": {
     "vnstock": {
-      "command": "/Users/<yourname>/projects/vnstock-mcp/.venv/bin/python",
-      "args": ["/Users/<yourname>/projects/vnstock-mcp/server.py"]
+      "type": "local",
+      "command": [
+        "/Users/<yourname>/projects/vnstock-mcp/.venv/bin/python",
+        "/Users/<yourname>/projects/vnstock-mcp/server.py"
+      ],
+      "enabled": true,
+      "timeout": 60000,
+      "environment": {
+        "PYTHONUNBUFFERED": "1"
+      }
     }
   }
 }
 ```
 
-Save and fully quit Claude Desktop (`Cmd+Q`), then reopen. The vnstock MCP tools should appear.
+> **With TimesFM auto-launch:** replace `server.py` with `start_with_timesfm.py` in the command array.
 
-> **With TimesFM auto-launch:** replace `server.py` with `start_with_timesfm.py` in the `args` array.
+#### Connect DeepSeek API key
 
-### Step M10 — Register the vnstock MCP server with Claude Code
+1. Run `opencode` from the project root.
+2. Type `/connect` → select **DeepSeek**.
+3. Enter your **DeepSeek API key**.
+4. Type `/models` → select **DeepSeek V4 Pro**.
 
-Claude Code keeps its own MCP server list (separate from Claude Desktop). Register the vnstock server so `/generate-dashboard` can actually call MCP tools like `render_dashboard`, `rank_watchlist`, etc.
+### Step M10 — Register the `/generate-dashboard` slash command
 
-Run from the project root:
+The `/generate-dashboard` custom command is committed to git at `.opencode/commands/generate-dashboard.md`. It arrives automatically after `git clone` — no manual registration needed.
 
-```bash
-claude mcp add vnstock \
-  --scope user \
-  "/Users/<yourname>/projects/vnstock-mcp/.venv/bin/python" \
-  "/Users/<yourname>/projects/vnstock-mcp/server.py"
-```
+When you run `opencode` from the project root, type `/` — autocomplete should include **`generate-dashboard`** with its description ("Run AIMTS orchestrator v5 to build today's dashboard").
 
-Replace `<yourname>` with your macOS username. Use `--scope project` instead of `--scope user` if you want the config scoped to this directory only (stored in `.mcp.json` at project root).
+If the command file is missing, copy it from the repository:
 
-Verify the server is registered:
+### Step M11 — Verify OpenCode `/generate-dashboard` is available
 
-```bash
-claude mcp list
-# Expected: vnstock  ✓ Connected
-```
-
-> 💡 Alternative: if you prefer the TimesFM auto-launch wrapper, point the second argument at `start_with_timesfm.py` instead of `server.py`.
-
-### Step M11 — Verify Claude Code `/generate-dashboard` is available
-
-Open a terminal in the project root and launch Claude Code:
+Open a terminal in the project root and launch OpenCode:
 
 ```bash
 cd ~/projects/vnstock-mcp
-claude
+opencode
 ```
 
-Inside Claude Code, type `/` — autocomplete should include **`generate-dashboard`** with its description ("Run AIMTS orchestrator v5 with Sonnet sub-agents to build today's dashboard"). The command file is committed to git at `.claude/commands/generate-dashboard.md`, so it arrives automatically after `git clone`.
+Inside OpenCode, type `/` — autocomplete should include **`generate-dashboard`**.
 
 Run `/generate-dashboard` once as a smoke test (only if the scheduler has already populated today's data — see Step M13). It should complete in 5–8 minutes and write the HTML to `.dashboards/`.
 
@@ -972,7 +980,7 @@ psql -U vnstock -d vnstock_mcp -c "SELECT * FROM scheduler_run ORDER BY run_at D
 # Expected: latest row with status='success'
 ```
 
-Then generate the daily dashboard via Claude Code — see [Section 12](#12-daily-workflow) for the 3-step daily workflow.
+Then generate the daily dashboard via OpenCode — see [Section 12](#12-daily-workflow) for the 3-step daily workflow.
 
 ### Operational notes (Mac M4)
 
@@ -982,7 +990,7 @@ Then generate the daily dashboard via Claude Code — see [Section 12](#12-daily
 | **Reboot recovery** | After any reboot, re-run the Step M11 `caffeinate` command in Terminal. |
 | **TimesFM CPU performance** | ~60s per batch of 32 symbols is acceptable. If it ever exceeds the EOD+5min window, predictions skip that day only — next day runs normally. |
 | **Log files** | `logs/scheduler.log` and `logs/mcp-server.log` (both rotating 5MB × 3). `tail -f logs/scheduler.log` to follow live. |
-| **Headless / SSH access** | After Step M5 is complete (needs GUI once), everything else works via SSH. Claude Code itself supports SSH sessions. |
+| **Headless / SSH access** | After Step M5 is complete (needs GUI once), everything else works via SSH. OpenCode itself supports SSH sessions. |
 | **Stopping the scheduler** | `Ctrl+C` in the Terminal running `caffeinate ... scheduler.py`. |
 
 ---
@@ -1133,11 +1141,7 @@ dsn = get_settings().postgres_dsn
 
 ### MCP Server (`server.py`)
 
-Launched **automatically** by Claude Desktop on startup. No manual action needed. Logs are written to:
-
-```
-%APPDATA%\Claude\logs\mcp-server-vnstock.log
-```
+Launched **automatically** by OpenCode on startup. No manual action needed. Logs are written to `logs/mcp-server.log` (rotating 5MB × 3, at the project root).
 
 ### Scheduler (`scheduler.py`) — must be started manually
 
@@ -1163,7 +1167,7 @@ The scheduler runs **7 jobs**:
 
 The scheduler skips Vietnamese public holidays automatically (from `holidays.json`). It also retries failed symbol fetches up to **3 times** with exponential backoff (5s → 10s → 20s).
 
-To check last run results in Claude Desktop:
+To check last run results in OpenCode:
 
 ```
 Get scheduler status
@@ -1177,7 +1181,7 @@ Current watchlist (32 symbols):
 **Bluechip:** `FPT, HPG, VIC, MWG, VHM, VJC, GAS, PLX, SAB, MSN, PNJ, POW, BCM, BVH, GVR, SSI`
 **Other:** `TCX, QCG, NVL, PDR`
 
-Manage via Claude Desktop:
+Manage via OpenCode:
 
 ```
 Add VHM to my watchlist
@@ -1188,26 +1192,29 @@ Remove MSB from my watchlist
 
 ## 12. Daily Workflow
 
-### Generating the Final Dashboard — 3 steps (Claude Code, recommended)
+### Generating the Final Dashboard — 3 steps (OpenCode, recommended)
 
 After the scheduler has finished (after EOD+5 min, typically 15:20 ICT):
 
-1. **Open Claude Code** and start a **new session** in the `vnstock-mcp` project directory.
+1. **Open a terminal**, navigate to the `vnstock-mcp` project directory, and launch **OpenCode**:
+   ```bash
+   opencode
+   ```
 2. Type **`/generate-dashboard`** and press Enter.
 3. When it completes, the final dashboard is at:
    - `.dashboards/aimts_dashboard_YYYYMMDD.html` (the HTML report — open in any browser)
-   - `.dashboards/json/aimts_dashboard_YYYYMMDD.json` (companion JSON archive, used to re-render later without re-running Claude)
+   - `.dashboards/json/aimts_dashboard_YYYYMMDD.json` (companion JSON archive, used to re-render later without re-running the AI)
 
-That's it. Internally, `/generate-dashboard` executes `prompts/aimts_orchestrator_v5.md`, spawns 5 Sonnet sub-agents in parallel to analyze the 32 watchlist symbols, reconciles the outputs, and calls the `render_dashboard` MCP tool with the 10 dashboard data constants. Total runtime: ~5–8 minutes.
+That's it. Internally, `/generate-dashboard` executes `prompts/aimts_orchestrator_v5.md`, spawns 5 sub-agents in parallel to analyze the 32 watchlist symbols, reconciles the outputs, and calls the `render_dashboard` MCP tool with the 10 dashboard data constants. Total runtime: ~5–8 minutes.
 
-### Fallback: Claude Desktop manual workflow
+### Fallback: Manual prompt workflow
 
-If `/generate-dashboard` is unavailable (e.g., Claude Code not installed, or the slash command file missing), use the legacy manual-paste workflow in Claude Desktop:
+If `/generate-dashboard` is unavailable (e.g., slash command file missing), use the manual workflow:
 
-1. Open Claude Desktop (MCP tools must already be configured — see Section 9 Step 7 or Section 9.1 Step M9).
+1. Open OpenCode in the project directory.
 2. Paste this prompt:
    ```
-   Execute the prompt inside ./prompts/aimts_orchestrator_v5.md. For the sub-agents, use Sonnet sub-agents.
+   Execute the prompt inside ./prompts/aimts_orchestrator_v5.md.
    ```
 3. Same output location: `.dashboards/`.
 
@@ -1236,13 +1243,13 @@ EOD + 5min → scheduler fires TimesFM predictions (if enabled)
                → batch predict for 32 symbols
                → stores forecasts in predictions table
 
-After all  → Generate the dashboard via Claude Code `/generate-dashboard`
-              (see 3-step guide at the top of this section — ~5-8 min)
-              → .dashboards/aimts_dashboard_YYYYMMDD.html ready for review
-              → (optional) review + push to Telegram via `send_telegram` tool
+After all  → Generate the dashboard via OpenCode `/generate-dashboard`
+               (see 3-step guide at the top of this section — ~5-8 min)
+               → .dashboards/aimts_dashboard_YYYYMMDD.html ready for review
+               → (optional) review + push to Telegram via `send_telegram` tool
 ```
 
-### Example Claude Desktop prompts
+### Example OpenCode prompts
 
 ```
 Analyze VCB and give me a technical summary
@@ -1345,10 +1352,10 @@ Run with coverage report:
 | **English-only logs** | Windows CP1252 encoding crashes on Vietnamese characters in log output when running via STDIO transport. All `logger.*()` calls must use English text only. |
 | **`source=` is mandatory** | All `vnstock_data` calls must include the `source=` parameter — enforced since `vnstock_data v2.1.0`. Code without it raises `NotSupportedError`. |
 | **TCBS screener is broken** | Do not use the TCBS screener. Use `Insights().screener()` (VCI source) instead. |
-| **Config file encoding** | `claude_desktop_config.json` must be UTF-8 **without BOM**. PowerShell `Out-File` adds a BOM → JSON parse error. Always use Notepad or `[System.IO.File]::WriteAllText()` with explicit UTF-8. |
+| **Config file encoding** | `opencode.json` should be plain UTF-8. Most editors (VS Code, nano, Notepad) handle this correctly. |
 | **Only one `@property` in `config.py`** | `postgres_dsn` is the only computed property. All other values are read directly (e.g. `get_settings().ohlcv_cache_ttl_minutes * 60`). Do not add more properties. |
 | **`holidays.json` requires annual update** | Gregorian public holidays are pre-filled. Lunar calendar holidays (e.g. Tet) must be added manually each year. The current file covers 2025–2026. Add 2027 data before the year starts. |
-| **`scheduler.py` and `server.py` are fully independent processes** | They share only PostgreSQL and `watchlist.json`. They do not share RAM, cache state, or any in-process objects. Claude Desktop cannot trigger or control `scheduler.py`. |
+| **`scheduler.py` and `server.py` are fully independent processes** | They share only PostgreSQL and `watchlist.json`. They do not share RAM, cache state, or any in-process objects. OpenCode cannot directly trigger or control `scheduler.py`. |
 
 ---
 
@@ -1420,4 +1427,4 @@ remove: remove: deprecated TCBS screener call
 
 ---
 
-*Last updated: 2026-04-23 | v0.8.5-dev — Sprint 5b.5 done, 679 tests, 36 MCP tools | Mac Mini M4 deployment guide + `/generate-dashboard` slash command + project-local venv convention + scripts/bootstrap.py CLI + modules/onboarding.py extraction*
+*Last updated: 2026-05-04 | v0.8.5-dev — Sprint 5b.5 done, 679 tests, 36 MCP tools | Migrated from Claude Code/Desktop to OpenCode with DeepSeek V4 Pro | Mac Mini M4 deployment guide + `/generate-dashboard` slash command + project-local venv convention + scripts/bootstrap.py CLI + modules/onboarding.py extraction*
