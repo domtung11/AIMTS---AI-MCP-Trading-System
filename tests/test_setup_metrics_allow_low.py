@@ -1,9 +1,11 @@
 """Tests for compute_trade_setup_metrics allow_low_score parameter.
 
-The Special Interest deep-dive section needs trade-setup cards even when
-adjusted_score < 7 (below the position-bracket floor). The `allow_low_score`
-param opens that path while preserving every other gate (R:R minimum, level
-sign, SHORT gate) and the default False behavior.
+The Special Interest deep-dive section needs trade-setup cards for EVERY
+flagged symbol regardless of setup quality. The `allow_low_score` param
+bypasses ALL gates — R:R minimum, SHORT gate, level sign, and score minimum.
+The tool always returns valid=true with position_pct=0 and detailed
+conviction_notes warnings. Default False preserves the main Trade Setups
+behavior (all gates enforced).
 """
 
 import json
@@ -99,25 +101,34 @@ def test_allow_low_score_adds_override_note():
 
 
 # ---------------------------------------------------------------------------
-# 5. R:R gate still enforced even under override
+# 5. R:R gate BYPASSED under override — valid=true with warning
 # ---------------------------------------------------------------------------
 
-def test_allow_low_score_still_enforces_rr_gate():
+def test_allow_low_score_true_bypasses_rr_gate():
+    """When allow_low_score=True, bad R:R no longer makes valid=false.
+    Instead returns valid=true, position_pct=0, low_score_override=true,
+    and conviction_notes carry a warning about the R:R violation."""
     result = _call(
         base_conviction=4,
         allow_low_score=True,
         **_long_levels_bad_rr(),
     )
-    assert result["valid"] is False
+    assert result["valid"] is True
     assert result["passes_min_rr"] is False
-    assert "R:R" in result["error_msg"]
+    assert result["low_score_override"] is True
+    assert result["position_pct"] == 0
+    joined = " | ".join(result["conviction_notes"])
+    assert "R:R 0.5 < 1.2" in joined
+    assert "informational only" in joined
 
 
 # ---------------------------------------------------------------------------
-# 6. SHORT gate still enforced even under override
+# 6. SHORT gate BYPASSED under override — valid=true with warning
 # ---------------------------------------------------------------------------
 
-def test_allow_low_score_still_enforces_short_gate():
+def test_allow_low_score_true_bypasses_short_gate():
+    """When allow_low_score=True, a failed SHORT gate returns valid=true
+    with position_pct=0 and conviction_notes warning."""
     result = _call(
         direction="SHORT",
         base_conviction=4,
@@ -126,6 +137,97 @@ def test_allow_low_score_still_enforces_short_gate():
         rsi_label="NEUTRAL",
         macd_label="NEUTRAL",    # not a BEARISH_CROSS
         news_negative_count=0,   # no negative news
+    )
+    assert result["valid"] is True
+    assert result["passes_short_gate"] is False
+    assert result["low_score_override"] is True
+    assert result["position_pct"] == 0
+    joined = " | ".join(result["conviction_notes"])
+    assert "SHORT gate failed" in joined
+    assert "informational only" in joined
+
+
+# ---------------------------------------------------------------------------
+# 6b. All gates failed simultaneously (R:R + SHORT + tp2) — still valid=true
+# ---------------------------------------------------------------------------
+
+def test_allow_low_score_true_all_gates_failed_still_valid():
+    """Triple failure: bad R:R, bad TP2 direction, SHORT gate failed.
+    allow_low_score=True should still return valid=true."""
+    result = _call(
+        direction="SHORT",
+        base_conviction=3,
+        allow_low_score=True,
+        entry=100.0,
+        sl=101.0,       # R:R = (100-97)/(101-100) = 3/1 = 3.0 — actually good R:R
+        tp1=97.0,
+        tp2=99.0,       # tp2 > tp1 for SHORT — wrong direction
+        rsi_value=50.0,
+        rsi_label="NEUTRAL",
+        macd_label="NEUTRAL",
+        news_negative_count=0,
+    )
+    assert result["valid"] is True
+    assert result["tp2_valid"] is False
+    assert result["passes_short_gate"] is False
+    assert result["low_score_override"] is True
+    assert result["position_pct"] == 0
+    joined = " | ".join(result["conviction_notes"])
+    assert "SHORT gate failed" in joined
+    assert "tp2 direction invalid" in joined
+
+
+# ---------------------------------------------------------------------------
+# 6c. entry==sl with allow_low_score=True — still valid, R:R shown as "N/A"
+# ---------------------------------------------------------------------------
+
+def test_allow_low_score_true_entry_equals_sl_still_valid():
+    """When entry==sl, R:R cannot be computed. allow_low_score=True
+    returns valid=true, rr="N/A", rr_value=0, with warning."""
+    result = _call(
+        base_conviction=5,
+        allow_low_score=True,
+        entry=100.0,
+        sl=100.0,
+        tp1=105.0,
+        tp2=108.0,
+    )
+    assert result["valid"] is True
+    assert result["low_score_override"] is True
+    assert result["position_pct"] == 0
+    assert result["rr"] == "N/A"
+    assert result["rr_value"] == 0.0
+    joined = " | ".join(result["conviction_notes"])
+    assert "levels invalid" in joined
+    assert "sl equals entry" in joined
+
+
+# ---------------------------------------------------------------------------
+# 6d. Default behavior (allow_low_score=False) still enforces ALL gates
+# ---------------------------------------------------------------------------
+
+def test_allow_low_score_false_still_enforces_rr_gate():
+    """Without the opt-in, bad R:R should still fail."""
+    result = _call(
+        base_conviction=4,
+        allow_low_score=False,
+        **_long_levels_bad_rr(),
+    )
+    assert result["valid"] is False
+    assert result["passes_min_rr"] is False
+    assert "R:R" in result["error_msg"]
+
+
+def test_allow_low_score_false_still_enforces_short_gate():
+    """Without the opt-in, a failed SHORT gate should still fail."""
+    result = _call(
+        direction="SHORT",
+        base_conviction=4,
+        allow_low_score=False,
+        rsi_value=50.0,
+        rsi_label="NEUTRAL",
+        macd_label="NEUTRAL",
+        news_negative_count=0,
     )
     assert result["valid"] is False
     assert result["passes_short_gate"] is False

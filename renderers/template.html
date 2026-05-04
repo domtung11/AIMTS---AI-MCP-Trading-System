@@ -501,7 +501,7 @@ function renderTable() {
         <td class="num">${row.close.toLocaleString("vi-VN")}</td>
         <td class="num">${row.rsi_value.toFixed(2)}</td>
         <td>${rsiChip}</td>
-        <td class="num">${row.macd_value.toFixed(4)}</td>
+        <td class="num">${row.macd_value != null ? row.macd_value.toFixed(4) : MUTED}</td>
         <td>${macdChip}</td>
         <td>${ffChip}</td>
         <td class="num">${ffStreak}</td>
@@ -590,14 +590,14 @@ function renderNews() {
     return;
   }
   const list = document.getElementById("news-list");
-  NEWS_DATA.forEach(item => {
+  NEWS_DATA.forEach((item, i) => {
     const sCss = SENTIMENT_CSS[item.sentiment] || "sig-neutral";
     const sLbl = SENTIMENT_VI[item.sentiment]  || item.sentiment;
     const symbolTag = item.symbol ? ` · <span class="sym">${item.symbol}</span>` : "";
     const div = document.createElement("div");
     div.className = "news-item";
     div.innerHTML = `
-      <div class="news-rank">${item.rank}</div>
+      <div class="news-rank">${item.rank ?? (i + 1)}</div>
       <div class="news-content">
         <div class="news-title"><a href="${item.url}" target="_blank" rel="noopener">${item.title}</a></div>
         <div class="news-meta">${item.source_site} · ${item.published_at}${symbolTag}</div>

@@ -381,33 +381,19 @@ class TestMcpTool:
         assert Path(result["html_path"]) == target
 
 
+from renderers._build_template import build_template as _build_template
+
+
 # ==================================================
 # 8.3 Byte-identity / UI-preservation tests (CRITICAL)
 # ==================================================
 
-# Regex patterns used to strip data constants from the known-good HTML for
-# byte comparison. Mirrors renderers/_build_template.py.
-_DATA_BLOCK_PATTERNS = [
-    ("SYMBOLS_DATA", re.compile(r"const\s+SYMBOLS_DATA\s*=\s*\[.*?\n\];", re.DOTALL)),
-    ("OHLCV_DATA", re.compile(r"const\s+OHLCV_DATA\s*=\s*\[.*?\n\];", re.DOTALL)),
-    ("SCHEDULER_STATUS", re.compile(r"const\s+SCHEDULER_STATUS\s*=\s*\{.*?\n\};", re.DOTALL)),
-    ("NEWS_DATA", re.compile(r"const\s+NEWS_DATA\s*=\s*\[.*?\n\];", re.DOTALL)),
-    ("NEWS_SENTIMENT", re.compile(r"const\s+NEWS_SENTIMENT\s*=\s*`.*?`;", re.DOTALL)),
-    ("TECHNICAL_SUMMARY", re.compile(r"const\s+TECHNICAL_SUMMARY\s*=\s*`.*?`;", re.DOTALL)),
-    ("COMBINED_INSIGHTS", re.compile(r"const\s+COMBINED_INSIGHTS\s*=\s*`.*?`;", re.DOTALL)),
-    ("TRADE_SETUPS", re.compile(r"const\s+TRADE_SETUPS\s*=\s*\[.*?\n\];", re.DOTALL)),
-    ("SPECIAL_INTEREST_DATA", re.compile(r"const\s+SPECIAL_INTEREST_DATA\s*=\s*\[.*?\n\];", re.DOTALL)),
-    ("DASHBOARD_DATE", re.compile(r'const\s+DASHBOARD_DATE\s*=\s*"[^"]*";')),
-]
-
 
 def _strip_data_to_placeholders(html: str) -> str:
     """Given a real dashboard HTML, replace each data block with a placeholder.
-    Mirrors _build_template.py logic."""
-    result = html
-    for name, pattern in _DATA_BLOCK_PATTERNS:
-        result = pattern.sub(f"const {name} = /*<<{name}>>*/;", result, count=1)
-    return result
+    Delegates to renderers/_build_template.py for bracket-balanced matching
+    that works with both compact and pretty-printed JSON."""
+    return _build_template(html)
 
 
 class TestByteIdentity:

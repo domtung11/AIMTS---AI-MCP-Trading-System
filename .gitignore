@@ -25,6 +25,7 @@ logs/
 .idea/
 .claude/settings.local.json
 .claude/worktrees/
+.mcp.json
 .DS_Store
 
 # Cloudflare

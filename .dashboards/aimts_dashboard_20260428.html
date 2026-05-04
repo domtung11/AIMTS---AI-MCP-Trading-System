@@ -1,0 +1,878 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AIMTS Dashboard</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: #f8fafc; color: #1e293b; font-size: 14px; }
+
+    .container { max-width: 1200px; margin: 0 auto; padding: 24px 16px; }
+
+    /* Header */
+    .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 28px; flex-wrap: wrap; gap: 12px; }
+    .header-title { font-size: 22px; font-weight: 700; color: #0f172a; }
+    .header-title span { color: #2563eb; }
+    .header-meta { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .badge { display: inline-flex; align-items: center; gap: 5px; padding: 4px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+    .badge-success { background: #dcfce7; color: #166534; }
+    .badge-partial  { background: #fef9c3; color: #854d0e; }
+    .badge-failed   { background: #fee2e2; color: #991b1b; }
+    .badge-na       { background: #f1f5f9; color: #64748b; }
+    .header-detail  { font-size: 12px; color: #64748b; }
+
+    /* Section */
+    .section { background: white; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.07); margin-bottom: 20px; overflow: hidden; }
+    .section-header { padding: 14px 20px; border-bottom: 1px solid #f1f5f9; display: flex; align-items: center; gap: 8px; }
+    .section-title { font-size: 15px; font-weight: 600; color: #0f172a; }
+    .section-body { padding: 20px; }
+
+    /* Table */
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th { background: #f8fafc; color: #64748b; font-weight: 600; padding: 10px 12px; text-align: left; border-bottom: 1px solid #e2e8f0; white-space: nowrap; }
+    td { padding: 9px 12px; border-bottom: 1px solid #f1f5f9; white-space: nowrap; }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: #f8fafc; }
+    .sym { font-weight: 600; color: #1e40af; }
+
+    /* Column group headers */
+    .group-header th { text-align: center; font-size: 12px; font-weight: 700; padding: 6px 12px; border-bottom: 2px solid; }
+    .group-rsi  { background: #dbeafe; color: #1e40af; border-color: #93c5fd !important; }
+    .group-macd { background: #dcfce7; color: #166534; border-color: #86efac !important; }
+    .group-ff   { background: #fef9c3; color: #854d0e; border-color: #fde047 !important; }
+    .group-vol  { background: #ffedd5; color: #9a3412; border-color: #fdba74 !important; }
+    .group-pred { background: #ede9fe; color: #5b21b6; border-color: #c4b5fd !important; }
+
+    /* Column background tinting */
+    th:nth-child(5), th:nth-child(6), td:nth-child(5), td:nth-child(6) { background-color: #eff6ff; }
+    th:nth-child(7), th:nth-child(8), td:nth-child(7), td:nth-child(8) { background-color: #f0fdf4; }
+    th:nth-child(9), th:nth-child(10), th:nth-child(11), td:nth-child(9), td:nth-child(10), td:nth-child(11) { background-color: #fefce8; }
+    th:nth-child(12), th:nth-child(13), th:nth-child(14), td:nth-child(12), td:nth-child(13), td:nth-child(14) { background-color: #fff7ed; }
+    th:nth-child(n+15), td:nth-child(n+15) { background-color: #faf5ff; }
+    tr:hover td:nth-child(5), tr:hover td:nth-child(6) { background-color: #dbeafe; }
+    tr:hover td:nth-child(7), tr:hover td:nth-child(8) { background-color: #dcfce7; }
+    tr:hover td:nth-child(9), tr:hover td:nth-child(10), tr:hover td:nth-child(11) { background-color: #fef9c3; }
+    tr:hover td:nth-child(12), tr:hover td:nth-child(13), tr:hover td:nth-child(14) { background-color: #ffedd5; }
+    tr:hover td:nth-child(n+15) { background-color: #ede9fe; }
+    .num { font-variant-numeric: tabular-nums; }
+
+    /* Signal chips */
+    .sig { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+    .sig-overbought    { background: #fee2e2; color: #991b1b; }
+    .sig-oversold      { background: #dcfce7; color: #166534; }
+    .sig-neutral       { background: #f1f5f9; color: #64748b; }
+    .sig-bullish-cross { background: #bbf7d0; color: #166534; }
+    .sig-bearish-cross { background: #fecaca; color: #991b1b; }
+    .sig-error         { background: #f1f5f9; color: #94a3b8; font-style: italic; }
+
+    .sig-muted { color: #cbd5e1; font-weight: 600; font-size: 13px; display: inline-block; min-width: 18px; text-align: center; }
+
+    tr.row-all-neutral td { opacity: 0.65; }
+    tr.row-all-neutral:hover td { opacity: 1; }
+
+    .table-legend { margin-top: 16px; padding: 12px 14px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; font-size: 11px; color: #64748b; line-height: 1.6; }
+    .legend-glyph-row { margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px dashed #e2e8f0; }
+    .legend-glyph-row .sig-muted { margin-right: 6px; font-size: 14px; }
+    .legend-indicators { list-style: none; padding-left: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 4px 18px; }
+    .legend-indicators li { padding: 2px 0; }
+    .legend-indicators strong { color: #334155; font-weight: 600; }
+
+    .num-positive { color: #16a34a; font-weight: 600; }
+    .num-negative { color: #dc2626; font-weight: 600; }
+
+    .sig-ai-bullish  { background: #d1fae5; color: #065f46; }
+    .sig-ai-bearish  { background: #ffe4e6; color: #9f1239; }
+    .sig-ai-neutral  { background: #f1f5f9; color: #64748b; }
+    .sig-ai-na       { background: #f8fafc; color: #cbd5e1; font-style: italic; }
+
+    .sig-ff-strong-inflow  { background: #bbf7d0; color: #166534; }
+    .sig-ff-inflow         { background: #d1fae5; color: #065f46; }
+    .sig-ff-outflow        { background: #fecaca; color: #991b1b; }
+    .sig-ff-strong-outflow { background: #fee2e2; color: #991b1b; font-weight: 700; }
+    .sig-ff-neutral        { background: #f1f5f9; color: #64748b; }
+
+    .sig-vol-strong-bullish { background: #bbf7d0; color: #166534; font-weight: 700; }
+    .sig-vol-bullish        { background: #d1fae5; color: #065f46; }
+    .sig-vol-bearish        { background: #fecaca; color: #991b1b; }
+    .sig-vol-strong-bearish { background: #fee2e2; color: #991b1b; font-weight: 700; }
+    .sig-vol-neutral        { background: #f1f5f9; color: #64748b; }
+
+    .sig-positive { background: #dcfce7; color: #166534; }
+    .sig-negative { background: #fee2e2; color: #991b1b; }
+
+    .news-list { display: flex; flex-direction: column; gap: 0; }
+    .news-item { display: grid; grid-template-columns: 36px 1fr auto; gap: 12px; align-items: start; padding: 12px 0; border-bottom: 1px solid #f1f5f9; }
+    .news-item:last-child { border-bottom: none; }
+    .news-rank { font-size: 13px; font-weight: 700; color: #64748b; text-align: center; padding-top: 2px; }
+    .news-content { min-width: 0; }
+    .news-title { font-size: 13px; font-weight: 600; color: #0f172a; margin-bottom: 4px; }
+    .news-title a { color: inherit; text-decoration: none; }
+    .news-title a:hover { color: #2563eb; text-decoration: underline; }
+    .news-meta { font-size: 11px; color: #94a3b8; margin-bottom: 6px; }
+    .news-analysis { font-size: 13px; color: #475569; line-height: 1.6; }
+    .news-sentiment-badge { justify-self: start; padding-top: 2px; }
+    .news-overall { margin-top: 16px; padding-top: 16px; border-top: 2px solid #e2e8f0; }
+
+    .combined-card { background: #fefce8; border: 1px solid #fde68a; border-radius: 8px; padding: 16px 20px; line-height: 1.75; color: #713f12; font-size: 14px; }
+
+    .chart-toggle { display: flex; gap: 8px; margin-bottom: 16px; }
+    .toggle-btn { padding: 6px 18px; border: 1px solid #e2e8f0; border-radius: 6px; background: white; color: #64748b; font-size: 13px; font-weight: 500; cursor: pointer; transition: all .15s; }
+    .toggle-btn:hover { border-color: #2563eb; color: #2563eb; }
+    .toggle-btn.active { background: #2563eb; border-color: #2563eb; color: white; }
+
+    .charts-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 16px; }
+    .chart-card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; }
+    .chart-card.hidden { display: none; }
+    .chart-title { font-size: 13px; font-weight: 600; color: #0f172a; margin-bottom: 10px; }
+    .chart-wrap { position: relative; height: 200px; }
+
+    .ai-card { background: #f0f9ff; border: 1px solid #bae6fd; border-radius: 8px; padding: 16px 20px; line-height: 1.75; color: #0c4a6e; font-size: 14px; }
+
+    .footer { text-align: center; font-size: 11px; color: #94a3b8; margin-top: 16px; }
+
+    .export-btn { padding: 6px 16px; border: 1px solid #e2e8f0; border-radius: 6px; background: white; color: #64748b; font-size: 13px; font-weight: 500; cursor: pointer; transition: all .15s; }
+    .export-btn:hover { border-color: #2563eb; color: #2563eb; }
+    .export-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .setups-disclaimer { background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 12px 16px; font-size: 12px; color: #991b1b; line-height: 1.6; margin-bottom: 16px; }
+    .setups-grid { display: flex; flex-direction: column; gap: 16px; }
+    .setups-empty { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 24px; text-align: center; color: #64748b; font-size: 14px; line-height: 1.6; }
+
+    .setup-card { background: #faf5ff; border: 1px solid #e9d5ff; border-radius: 8px; padding: 16px 20px; }
+    .setup-header { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+    .setup-symbol { font-size: 16px; font-weight: 700; color: #1e40af; }
+    .setup-badges { display: flex; gap: 6px; }
+
+    .sig-long  { background: #dcfce7; color: #166534; }
+    .sig-short { background: #fee2e2; color: #991b1b; }
+    .sig-swing { background: #e0e7ff; color: #3730a3; }
+    .sig-positional { background: #fef3c7; color: #92400e; }
+
+    .setup-score { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+    .score-bar { width: 80px; height: 8px; background: #e2e8f0; border-radius: 4px; overflow: hidden; }
+    .score-fill { height: 100%; border-radius: 4px; }
+    .score-fill-high   { background: #22c55e; }
+    .score-fill-medium { background: #f59e0b; }
+    .score-fill-low    { background: #ef4444; }
+    .score-label { font-size: 13px; font-weight: 700; color: #581c87; }
+
+    .setup-levels { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 12px; }
+    .level-item { background: white; border-radius: 6px; padding: 8px 10px; text-align: center; border: 1px solid #f1f5f9; }
+    .level-label { display: block; font-size: 10px; font-weight: 600; color: #94a3b8; text-transform: uppercase; margin-bottom: 2px; }
+    .level-value { display: block; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .level-note { display: block; font-size: 10px; color: #64748b; margin-top: 2px; }
+    .level-entry .level-value { color: #2563eb; }
+    .level-sl .level-value { color: #dc2626; }
+    .level-tp1 .level-value, .level-tp2 .level-value { color: #16a34a; }
+    .level-rr .level-value { color: #7c3aed; }
+
+    .setup-meta { display: flex; gap: 16px; font-size: 12px; color: #64748b; margin-bottom: 10px; }
+    .setup-reasoning { font-size: 13px; color: #475569; line-height: 1.6; margin-bottom: 8px; }
+    .reasoning-tech, .reasoning-fund { font-size: 12px; color: #64748b; margin-bottom: 4px; }
+    .reasoning-text { margin-top: 6px; }
+    .setup-invalidation { font-size: 12px; color: #b91c1c; background: #fff1f2; border-radius: 4px; padding: 6px 10px; }
+
+    .special-intro { font-size: 12px; color: #64748b; margin-bottom: 16px; line-height: 1.6; }
+    .special-grid { display: flex; flex-direction: column; gap: 20px; }
+    .special-symbol-card { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px; padding: 18px 22px; }
+    .special-header { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+    .special-sym { font-size: 18px; font-weight: 700; color: #1e40af; }
+    .special-close { font-size: 12px; color: #64748b; font-variant-numeric: tabular-nums; }
+    .special-score-chip { margin-left: auto; padding: 3px 10px; border-radius: 999px; background: #e0e7ff; color: #3730a3; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .special-narrative { font-size: 14px; color: #1e293b; line-height: 1.75; margin-bottom: 14px; }
+    .special-fundamental-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px; }
+    @media (max-width: 720px) { .special-fundamental-grid { grid-template-columns: 1fr; } }
+    .special-fund-block { background: white; border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px 12px; }
+    .special-fund-block h4 { font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 6px; }
+    .special-fund-block p { font-size: 12px; color: #1e293b; line-height: 1.5; }
+    .special-fund-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .special-fund-table th, .special-fund-table td { padding: 4px 6px; border-bottom: 1px solid #f1f5f9; text-align: right; }
+    .special-fund-table th:first-child, .special-fund-table td:first-child { text-align: left; }
+    .special-fund-table th { color: #64748b; font-weight: 600; }
+    .special-fund-table td { font-variant-numeric: tabular-nums; }
+    .special-setup-wrapper { margin-bottom: 14px; }
+    .special-setup-wrapper .setup-card { background: white; }
+    .low-score-chip { display: inline-block; padding: 3px 10px; border-radius: 999px; background: #fef3c7; color: #92400e; font-size: 11px; font-weight: 700; margin-left: 8px; }
+    .special-news-list { display: flex; flex-direction: column; gap: 0; border-top: 1px solid #dbeafe; padding-top: 10px; }
+    .special-news-list h4 { font-size: 12px; color: #64748b; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.5px; }
+    .special-news-item { padding: 8px 0; border-bottom: 1px solid #f1f5f9; }
+    .special-news-item:last-child { border-bottom: none; }
+    .special-news-item a { color: #1e40af; text-decoration: none; font-weight: 600; font-size: 12px; }
+    .special-news-item a:hover { text-decoration: underline; }
+    .special-news-meta { font-size: 10px; color: #94a3b8; margin-top: 2px; }
+    .special-news-empty { font-size: 12px; color: #94a3b8; font-style: italic; }
+  </style>
+</head>
+<body>
+<div class="container">
+
+  <div class="header">
+    <div class="header-title">AIMTS <span>Dashboard</span></div>
+    <div class="header-meta">
+      <span id="dash-date" style="font-size:13px;color:#64748b;font-weight:500;"></span>
+      <span class="badge" id="sched-badge"></span>
+      <span class="header-detail" id="sched-detail"></span>
+      <button class="export-btn" id="png-btn" onclick="exportPNG()">⬇ Xuất PNG</button>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="section-header">
+      <span>📊</span>
+      <span class="section-title">Tín hiệu kỹ thuật</span>
+    </div>
+    <div class="section-body">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr class="group-header">
+              <th colspan="4"></th>
+              <th colspan="2" class="group-rsi">RSI</th>
+              <th colspan="2" class="group-macd">MACD</th>
+              <th colspan="3" class="group-ff">Khối Ngoại</th>
+              <th colspan="3" class="group-vol">Khối Lượng</th>
+              <th colspan="4" class="group-pred">Dự báo Time Series</th>
+            </tr>
+            <tr>
+              <th>#</th>
+              <th>Mã CK</th>
+              <th>Ngày</th>
+              <th>Giá đóng cửa</th>
+              <th>RSI (14)</th>
+              <th>Tín hiệu RSI</th>
+              <th>MACD</th>
+              <th>Tín hiệu MACD</th>
+              <th>Tín hiệu KN</th>
+              <th>Chuỗi</th>
+              <th>Cường độ</th>
+              <th>Tín hiệu Vol</th>
+              <th>Vol/20d</th>
+              <th>Chuỗi Vol</th>
+              <th>Xu hướng</th>
+              <th>Độ tin cậy</th>
+              <th>Giá dự báo 5 phiên</th>
+              <th>% thay đổi</th>
+            </tr>
+          </thead>
+          <tbody id="signals-tbody"></tbody>
+        </table>
+      </div>
+      <div class="table-legend">
+        <div class="legend-glyph-row">
+          <span class="sig-muted">—</span>
+          <strong>= Trung tính / Chưa xác nhận.</strong> Để bảng dễ đọc, các tín hiệu trung tính hoặc chưa xác nhận được hiển thị bằng dấu gạch ngang màu xám thay cho chữ. Dòng có toàn bộ 5 chỉ số đều trung tính sẽ được làm mờ nhẹ.
+        </div>
+        <ul class="legend-indicators">
+          <li><strong>RSI (14):</strong> chỉ số sức mạnh tương đối 14 phiên. &gt;70 = quá mua, &lt;30 = quá bán.</li>
+          <li><strong>MACD (12,26,9):</strong> động lượng xu hướng. Cắt lên = tín hiệu tăng, cắt xuống = tín hiệu giảm.</li>
+          <li><strong>Khối Ngoại:</strong> dòng tiền nhà đầu tư nước ngoài (mua ròng / bán ròng) kèm độ dài chuỗi và cường độ vs 20 phiên.</li>
+          <li><strong>Khối Lượng:</strong> so sánh volume phiên vs trung bình 20 ngày (≥1.5x = có lực, ≥2.0x = đột biến).</li>
+          <li><strong>Dự báo Time Series:</strong> mô hình TimesFM dự đoán giá 5 phiên tới + độ tin cậy + % thay đổi.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="section-header">
+      <span>📈</span>
+      <span class="section-title">Biểu đồ giá (30 ngày gần nhất)</span>
+    </div>
+    <div class="section-body">
+      <div class="chart-toggle">
+        <button class="toggle-btn active" data-n="3"  onclick="showTopN(3)">Top 3</button>
+        <button class="toggle-btn"        data-n="5"  onclick="showTopN(5)">Top 5</button>
+        <button class="toggle-btn"        data-n="10" onclick="showTopN(10)">Top 10</button>
+      </div>
+      <div class="charts-grid" id="charts-grid"></div>
+    </div>
+  </div>
+
+  <div class="section" id="news-section">
+    <div class="section-header">
+      <span>📰</span>
+      <span class="section-title">Phân tích tin tức</span>
+    </div>
+    <div class="section-body">
+      <div class="news-list" id="news-list"></div>
+      <div class="news-overall ai-card" id="news-sentiment" style="display:none;"></div>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="section-header">
+      <span>🧠</span>
+      <span class="section-title">Nhận định kỹ thuật</span>
+    </div>
+    <div class="section-body">
+      <div class="ai-card" id="ai-summary"></div>
+    </div>
+  </div>
+
+  <div class="section" id="combined-section">
+    <div class="section-header">
+      <span>🔗</span>
+      <span class="section-title">Tổng hợp kỹ thuật, tin tức & dự báo Time Series</span>
+    </div>
+    <div class="section-body">
+      <div class="combined-card" id="combined-insights"></div>
+    </div>
+  </div>
+
+  <div class="section" id="setups-section">
+    <div class="section-header">
+      <span>💼</span>
+      <span class="section-title">Thiết lập giao dịch tham khảo</span>
+    </div>
+    <div class="section-body">
+      <div class="setups-disclaimer">
+        ⚠️ Đây là phân tích tham khảo từ góc nhìn kỹ thuật và cơ bản, KHÔNG phải khuyến nghị đầu tư.
+        Mọi quyết định giao dịch là trách nhiệm của nhà đầu tư.
+        Luôn quản lý rủi ro và chỉ đầu tư số tiền bạn có thể chấp nhận mất.
+      </div>
+      <div class="setups-grid" id="setups-grid"></div>
+      <div class="setups-empty" id="setups-empty" style="display:none;">
+        Hôm nay không có thiết lập giao dịch nào đạt mức tin cậy tối thiểu (7/10).
+        Đứng ngoài thị trường cũng là một chiến lược.
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="special-interest-section" style="display:none;">
+    <div class="section-header">
+      <span>⭐</span>
+      <span class="section-title">Phân tích chuyên sâu (Special Interest)</span>
+    </div>
+    <div class="section-body">
+      <div class="special-intro">
+        Các mã được đánh dấu ưu tiên theo dõi. Nội dung gồm tổng hợp kỹ thuật, thông tin cơ bản, dự báo TimesFM, tin tức liên quan, và thiết lập giao dịch tham khảo (được hiển thị dù điểm thấp — đánh dấu "Điểm thấp" là chỉ báo tham khảo, không phải khuyến nghị).
+      </div>
+      <div class="special-grid" id="special-grid"></div>
+    </div>
+  </div>
+
+  <div class="footer">AIMTS · Tạo lúc <span id="gen-time"></span></div>
+</div>
+
+<script>
+const SYMBOLS_DATA = [{"symbol":"POW","date":"2026-04-28","close":12.65,"rsi_value":39.71,"rsi_label":"NEUTRAL","macd_value":-0.1235,"macd_label":"BEARISH_CROSS","pred_direction":"BEARISH","pred_confidence":72,"pred_target_5d":12.3,"pred_change_pct":-2.77,"pred_forecast_5d":[12.54,12.47,12.41,12.32,12.3],"pred_range_low":11.75,"pred_range_high":12.95,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"OUTFLOW","ff_streak":-1,"ff_net_volume":-913500,"ff_room_pct":94.04,"ff_foreign_pct":20.78,"ff_relative_mag":1.6745,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":0.6615,"vol_ratio_10d":0.6417,"vol_change_pct":-1.17,"score":43.99,"error":false},{"symbol":"NVL","date":"2026-04-28","close":20.5,"rsi_value":85.1,"rsi_label":"OVERBOUGHT","macd_value":1.5673,"macd_label":"NEUTRAL","pred_direction":"BEARISH","pred_confidence":42.2,"pred_target_5d":19.16,"pred_change_pct":-6.54,"pred_forecast_5d":[19.78,19.5,19.48,19.28,19.16],"pred_range_low":17.28,"pred_range_high":21.23,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"STRONG_INFLOW","ff_streak":3,"ff_net_volume":5979120,"ff_room_pct":88.07,"ff_foreign_pct":23.34,"ff_relative_mag":3.7221,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":1.4863,"vol_ratio_10d":1.3572,"vol_change_pct":5.4,"score":42.88,"error":false},{"symbol":"VHM","date":"2026-04-28","close":151,"rsi_value":69.02,"rsi_label":"NEUTRAL","macd_value":11.2308,"macd_label":"NEUTRAL","pred_direction":"BEARISH","pred_confidence":39.5,"pred_target_5d":144.72,"pred_change_pct":-4.16,"pred_forecast_5d":[146.39,143.77,143.72,144.3,144.72],"pred_range_low":129.84,"pred_range_high":160.26,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"STRONG_OUTFLOW","ff_streak":-4,"ff_net_volume":-1112436,"ff_room_pct":83.85,"ff_foreign_pct":62.43,"ff_relative_mag":0.4647,"vol_label":"BULLISH","vol_streak":1,"vol_ratio_20d":1.6402,"vol_ratio_10d":1.4178,"vol_change_pct":6.94,"score":42.77,"error":false},{"symbol":"MBB","date":"2026-04-28","close":26,"rsi_value":45.1,"rsi_label":"NEUTRAL","macd_value":-0.0539,"macd_label":"BEARISH_CROSS","pred_direction":"BEARISH","pred_confidence":69.9,"pred_target_5d":25.56,"pred_change_pct":-1.69,"pred_forecast_5d":[26.01,25.68,25.56,25.58,25.56],"pred_range_low":24.19,"pred_range_high":27,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"OUTFLOW","ff_streak":-1,"ff_net_volume":-1401500,"ff_room_pct":0,"ff_foreign_pct":31.75,"ff_relative_mag":0.5615,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":0.7994,"vol_ratio_10d":1.0189,"vol_change_pct":-0.76,"score":39.31,"error":false},{"symbol":"SSI","date":"2026-04-28","close":27.65,"rsi_value":44.11,"rsi_label":"NEUTRAL","macd_value":-0.1494,"macd_label":"BEARISH_CROSS","pred_direction":"BULLISH","pred_confidence":66,"pred_target_5d":28.36,"pred_change_pct":2.57,"pred_forecast_5d":[27.66,27.92,27.98,28.16,28.36],"pred_range_low":26.47,"pred_range_high":29.86,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"INFLOW","ff_streak":2,"ff_net_volume":2268260,"ff_room_pct":67.86,"ff_foreign_pct":41.68,"ff_relative_mag":1.037,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":0.4208,"vol_ratio_10d":0.5269,"vol_change_pct":-0.18,"score":36.64,"error":false},{"symbol":"TCB","date":"2026-04-28","close":34.6,"rsi_value":69.88,"rsi_label":"NEUTRAL","macd_value":0.6935,"macd_label":"NEUTRAL","pred_direction":"BEARISH","pred_confidence":69.4,"pred_target_5d":33.62,"pred_change_pct":-2.83,"pred_forecast_5d":[33.84,33.67,33.52,33.61,33.62],"pred_range_low":31.87,"pred_range_high":35.4,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"STRONG_INFLOW","ff_streak":4,"ff_net_volume":7900,"ff_room_pct":0,"ff_foreign_pct":2.61,"ff_relative_mag":0.0055,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":1.2519,"vol_ratio_10d":1.2935,"vol_change_pct":1.02,"score":36.34,"error":false},{"symbol":"PNJ","date":"2026-04-28","close":67,"rsi_value":20.24,"rsi_label":"OVERSOLD","macd_value":-8.0459,"macd_label":"NEUTRAL","pred_direction":"BULLISH","pred_confidence":1.1,"pred_target_5d":68.96,"pred_change_pct":2.93,"pred_forecast_5d":[64.56,65.27,65.68,67.33,68.96],"pred_range_low":58.04,"pred_range_high":80.53,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"STRONG_OUTFLOW","ff_streak":-3,"ff_net_volume":-302694,"ff_room_pct":0.41,"ff_foreign_pct":65.11,"ff_relative_mag":1.3006,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":1.4488,"vol_ratio_10d":1.3366,"vol_change_pct":-4.29,"score":34,"error":false},{"symbol":"HPG","date":"2026-04-28","close":27.75,"rsi_value":51.94,"rsi_label":"NEUTRAL","macd_value":0.2769,"macd_label":"BEARISH_CROSS","pred_direction":"BEARISH","pred_confidence":60.8,"pred_target_5d":27.3,"pred_change_pct":-1.62,"pred_forecast_5d":[27.55,27.49,27.39,27.32,27.3],"pred_range_low":25.28,"pred_range_high":28.91,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"INFLOW","ff_streak":1,"ff_net_volume":336178,"ff_room_pct":53.49,"ff_foreign_pct":37.4,"ff_relative_mag":0.0808,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":0.3763,"vol_ratio_10d":0.3679,"vol_change_pct":-0.54,"score":32.98,"error":false},{"symbol":"PLX","date":"2026-04-28","close":36.95,"rsi_value":32.08,"rsi_label":"NEUTRAL","macd_value":-2.1663,"macd_label":"NEUTRAL","pred_direction":"NEUTRAL","pred_confidence":66.7,"pred_target_5d":36.9,"pred_change_pct":-0.14,"pred_forecast_5d":[37.18,37.18,36.99,36.97,36.9],"pred_range_low":34.89,"pred_range_high":39,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"STRONG_OUTFLOW","ff_streak":-6,"ff_net_volume":-744200,"ff_room_pct":28.4,"ff_foreign_pct":13.32,"ff_relative_mag":1.9701,"vol_label":"BEARISH","vol_streak":-1,"vol_ratio_20d":1.9475,"vol_ratio_10d":2.1543,"vol_change_pct":-6.93,"score":28.96,"error":false},{"symbol":"BID","date":"2026-04-28","close":40.15,"rsi_value":44.25,"rsi_label":"NEUTRAL","macd_value":-0.3481,"macd_label":"NEUTRAL","pred_direction":"BEARISH","pred_confidence":72,"pred_target_5d":39.28,"pred_change_pct":-2.17,"pred_forecast_5d":[39.84,39.46,39.22,39.26,39.28],"pred_range_low":37.42,"pred_range_high":41.2,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"STRONG_OUTFLOW","ff_streak":-21,"ff_net_volume":-230132,"ff_room_pct":44.76,"ff_foreign_pct":11.1,"ff_relative_mag":0.1978,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":0.8551,"vol_ratio_10d":0.8927,"vol_change_pct":-1.47,"score":28.89,"error":false},{"symbol":"HDB","date":"2026-04-28","close":26.6,"rsi_value":54.2,"rsi_label":"NEUTRAL","macd_value":0.222,"macd_label":"NEUTRAL","pred_direction":"BEARISH","pred_confidence":57.3,"pred_target_5d":25.56,"pred_change_pct":-3.91,"pred_forecast_5d":[25.83,25.51,25.52,25.62,25.56],"pred_range_low":23.63,"pred_range_high":27.42,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"STRONG_OUTFLOW","ff_streak":-3,"ff_net_volume":-280897,"ff_room_pct":19.09,"ff_foreign_pct":18.75,"ff_relative_mag":0.1531,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":0.5957,"vol_ratio_10d":0.668,"vol_change_pct":-1.12,"score":28.45,"error":false},{"symbol":"VIC","date":"2026-04-28","close":225.5,"rsi_value":82.57,"rsi_label":"OVERBOUGHT","macd_value":18.99,"macd_label":"NEUTRAL","pred_direction":"BULLISH","pred_confidence":0,"pred_target_5d":227.99,"pred_change_pct":1.1,"pred_forecast_5d":[233.99,231.52,230.36,230.19,227.99],"pred_range_low":183.76,"pred_range_high":273.22,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"INFLOW","ff_streak":1,"ff_net_volume":391012,"ff_room_pct":92.98,"ff_foreign_pct":43.13,"ff_relative_mag":0.2324,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":1.2888,"vol_ratio_10d":1.0258,"vol_change_pct":6.32,"score":28.28,"error":false},{"symbol":"CTG","date":"2026-04-28","close":34.8,"rsi_value":49.15,"rsi_label":"NEUTRAL","macd_value":-0.0017,"macd_label":"NEUTRAL","pred_direction":"BEARISH","pred_confidence":64.6,"pred_target_5d":33.51,"pred_change_pct":-3.71,"pred_forecast_5d":[33.69,33.47,33.49,33.54,33.51],"pred_range_low":31.24,"pred_range_high":35.35,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"STRONG_OUTFLOW","ff_streak":-5,"ff_net_volume":-393842,"ff_room_pct":15.68,"ff_foreign_pct":22.48,"ff_relative_mag":0.4891,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":0.9707,"vol_ratio_10d":1.0242,"vol_change_pct":-0.57,"score":27.45,"error":false},{"symbol":"ACB","date":"2026-04-28","close":23.5,"rsi_value":45.32,"rsi_label":"NEUTRAL","macd_value":-0.007,"macd_label":"NEUTRAL","pred_direction":"BULLISH","pred_confidence":79.1,"pred_target_5d":24.08,"pred_change_pct":2.47,"pred_forecast_5d":[23.75,23.85,23.96,24.07,24.08],"pred_range_low":23.22,"pred_range_high":24.88,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"STRONG_OUTFLOW","ff_streak":-7,"ff_net_volume":-2471400,"ff_room_pct":8.67,"ff_foreign_pct":100,"ff_relative_mag":1.0031,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":0.7173,"vol_ratio_10d":0.7148,"vol_change_pct":0.43,"score":26.67,"error":false},{"symbol":"VIB","date":"2026-04-28","close":17.35,"rsi_value":53.56,"rsi_label":"NEUTRAL","macd_value":0.0924,"macd_label":"NEUTRAL","pred_direction":"BULLISH","pred_confidence":74.3,"pred_target_5d":17.81,"pred_change_pct":2.65,"pred_forecast_5d":[17.48,17.52,17.63,17.82,17.81],"pred_range_low":17.05,"pred_range_high":18.58,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"STRONG_OUTFLOW","ff_streak":-5,"ff_net_volume":-875200,"ff_room_pct":1.83,"ff_foreign_pct":17.01,"ff_relative_mag":2.545,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":0.8188,"vol_ratio_10d":0.7127,"vol_change_pct":0.58,"score":25.03,"error":false},{"symbol":"MSN","date":"2026-04-28","close":77.4,"rsi_value":53.94,"rsi_label":"NEUTRAL","macd_value":0.7751,"macd_label":"BEARISH_CROSS","pred_direction":"NEUTRAL","pred_confidence":66.1,"pred_target_5d":77.84,"pred_change_pct":0.57,"pred_forecast_5d":[78.25,78.28,78.12,77.74,77.84],"pred_range_low":73.51,"pred_range_high":82.25,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"INFLOW","ff_streak":1,"ff_net_volume":722310,"ff_room_pct":75.37,"ff_foreign_pct":58.78,"ff_relative_mag":1.0141,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":0.5955,"vol_ratio_10d":0.5636,"vol_change_pct":0.26,"score":24.97,"error":false},{"symbol":"SAB","date":"2026-04-28","close":48.5,"rsi_value":63.49,"rsi_label":"NEUTRAL","macd_value":0.5193,"macd_label":"NEUTRAL","pred_direction":"NEUTRAL","pred_confidence":76.5,"pred_target_5d":48.74,"pred_change_pct":0.49,"pred_forecast_5d":[48.38,48.02,47.92,48.05,48.74],"pred_range_low":46.38,"pred_range_high":50.87,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"INFLOW","ff_streak":1,"ff_net_volume":255132,"ff_room_pct":41.45,"ff_foreign_pct":61.84,"ff_relative_mag":2.1447,"vol_label":"STRONG_BULLISH","vol_streak":1,"vol_ratio_20d":2.1852,"vol_ratio_10d":1.8217,"vol_change_pct":3.19,"score":24.75,"error":false},{"symbol":"VJC","date":"2026-04-28","close":178.7,"rsi_value":61.46,"rsi_label":"NEUTRAL","macd_value":4.3743,"macd_label":"NEUTRAL","pred_direction":"BEARISH","pred_confidence":34.7,"pred_target_5d":175.42,"pred_change_pct":-1.84,"pred_forecast_5d":[175.07,172.88,174.16,174.48,175.42],"pred_range_low":155.04,"pred_range_high":193.92,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"OUTFLOW","ff_streak":-1,"ff_net_volume":-109802,"ff_room_pct":78.58,"ff_foreign_pct":12.14,"ff_relative_mag":1.0071,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":1.0454,"vol_ratio_10d":0.9491,"vol_change_pct":-1,"score":24.74,"error":false},{"symbol":"STB","date":"2026-04-28","close":68.1,"rsi_value":61.03,"rsi_label":"NEUTRAL","macd_value":0.8449,"macd_label":"NEUTRAL","pred_direction":"BEARISH","pred_confidence":50.7,"pred_target_5d":65.21,"pred_change_pct":-4.24,"pred_forecast_5d":[66.61,65.94,65.35,65.25,65.21],"pred_range_low":59.53,"pred_range_high":70.72,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"INFLOW","ff_streak":1,"ff_net_volume":961160,"ff_room_pct":58.35,"ff_foreign_pct":21.81,"ff_relative_mag":2.2868,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":1.3007,"vol_ratio_10d":1.3561,"vol_change_pct":4.93,"score":24.35,"error":false},{"symbol":"FPT","date":"2026-04-28","close":74.4,"rsi_value":44.06,"rsi_label":"NEUTRAL","macd_value":-1.5284,"macd_label":"NEUTRAL","pred_direction":"BULLISH","pred_confidence":51.8,"pred_target_5d":75.94,"pred_change_pct":2.07,"pred_forecast_5d":[74.92,74.6,74.66,75.04,75.94],"pred_range_low":68.95,"pred_range_high":81.02,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"STRONG_OUTFLOW","ff_streak":-5,"ff_net_volume":-3893887,"ff_room_pct":35.36,"ff_foreign_pct":64.8,"ff_relative_mag":1.793,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":1.1823,"vol_ratio_10d":1.0451,"vol_change_pct":1.36,"score":22.71,"error":false},{"symbol":"PDR","date":"2026-04-28","close":16.2,"rsi_value":52.01,"rsi_label":"NEUTRAL","macd_value":0.053,"macd_label":"NEUTRAL","pred_direction":"BULLISH","pred_confidence":55.8,"pred_target_5d":16.88,"pred_change_pct":4.2,"pred_forecast_5d":[16.57,16.61,16.75,16.86,16.88],"pred_range_low":15.67,"pred_range_high":18.06,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"INFLOW","ff_streak":1,"ff_net_volume":214300,"ff_room_pct":87.63,"ff_foreign_pct":6.57,"ff_relative_mag":0.6101,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":0.4639,"vol_ratio_10d":0.5949,"vol_change_pct":0,"score":20.48,"error":false},{"symbol":"SHB","date":"2026-04-28","close":14.45,"rsi_value":39.43,"rsi_label":"NEUTRAL","macd_value":-0.0447,"macd_label":"NEUTRAL","pred_direction":"NEUTRAL","pred_confidence":54.3,"pred_target_5d":14.56,"pred_change_pct":0.76,"pred_forecast_5d":[14.56,14.52,14.55,14.54,14.56],"pred_range_low":13.39,"pred_range_high":15.59,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"STRONG_OUTFLOW","ff_streak":-4,"ff_net_volume":-5551300,"ff_room_pct":89.54,"ff_foreign_pct":11.82,"ff_relative_mag":5.9892,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":0.6615,"vol_ratio_10d":0.6654,"vol_change_pct":-2.03,"score":20.29,"error":false},{"symbol":"GVR","date":"2026-04-28","close":33,"rsi_value":47.86,"rsi_label":"NEUTRAL","macd_value":-0.2709,"macd_label":"NEUTRAL","pred_direction":"BEARISH","pred_confidence":61.5,"pred_target_5d":31.91,"pred_change_pct":-3.3,"pred_forecast_5d":[32.51,32.27,32.15,31.9,31.91],"pred_range_low":29.73,"pred_range_high":33.97,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"OUTFLOW","ff_streak":-1,"ff_net_volume":-458220,"ff_room_pct":95.08,"ff_foreign_pct":19.09,"ff_relative_mag":1.0352,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":0.7503,"vol_ratio_10d":0.746,"vol_change_pct":-1.05,"score":20.2,"error":false},{"symbol":"SSB","date":"2026-04-28","close":16.65,"rsi_value":40.87,"rsi_label":"NEUTRAL","macd_value":-0.046,"macd_label":"NEUTRAL","pred_direction":"NEUTRAL","pred_confidence":77,"pred_target_5d":16.52,"pred_change_pct":-0.78,"pred_forecast_5d":[16.36,16.44,16.4,16.4,16.52],"pred_range_low":15.75,"pred_range_high":17.13,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"STRONG_OUTFLOW","ff_streak":-10,"ff_net_volume":-122700,"ff_room_pct":97.37,"ff_foreign_pct":10.51,"ff_relative_mag":1.3196,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":0.7196,"vol_ratio_10d":0.6894,"vol_change_pct":0,"score":19.57,"error":false},{"symbol":"BCM","date":"2026-04-28","close":53.6,"rsi_value":41.52,"rsi_label":"NEUTRAL","macd_value":-0.3866,"macd_label":"NEUTRAL","pred_direction":"NEUTRAL","pred_confidence":61.2,"pred_target_5d":53.29,"pred_change_pct":-0.58,"pred_forecast_5d":[53.05,53.43,53.27,53.46,53.29],"pred_range_low":49.89,"pred_range_high":56.82,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"STRONG_OUTFLOW","ff_streak":-5,"ff_net_volume":-19800,"ff_room_pct":97.19,"ff_foreign_pct":8.08,"ff_relative_mag":0.2721,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":0.4705,"vol_ratio_10d":0.4477,"vol_change_pct":-1.11,"score":19.24,"error":false},{"symbol":"MWG","date":"2026-04-28","close":85.6,"rsi_value":55.83,"rsi_label":"NEUTRAL","macd_value":0.7756,"macd_label":"NEUTRAL","pred_direction":"BEARISH","pred_confidence":56.1,"pred_target_5d":81.76,"pred_change_pct":-4.49,"pred_forecast_5d":[82.16,81.39,81.46,81.62,81.76],"pred_range_low":75.38,"pred_range_high":87.91,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"INFLOW","ff_streak":1,"ff_net_volume":487152,"ff_room_pct":0,"ff_foreign_pct":100,"ff_relative_mag":0.5948,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":0.8256,"vol_ratio_10d":0.7612,"vol_change_pct":2.52,"score":18.76,"error":false},{"symbol":"QCG","date":"2026-04-28","close":13.5,"rsi_value":45.89,"rsi_label":"NEUTRAL","macd_value":0.0646,"macd_label":"NEUTRAL","pred_direction":"BULLISH","pred_confidence":43,"pred_target_5d":14.33,"pred_change_pct":6.15,"pred_forecast_5d":[14.26,14.38,14.3,14.31,14.33],"pred_range_low":13.03,"pred_range_high":15.59,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"OUTFLOW","ff_streak":-1,"ff_net_volume":-19900,"ff_room_pct":96.2,"ff_foreign_pct":7.02,"ff_relative_mag":1.0673,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":0.5192,"vol_ratio_10d":0.5527,"vol_change_pct":-1.82,"score":16.5,"error":false},{"symbol":"GAS","date":"2026-04-28","close":73.5,"rsi_value":33.41,"rsi_label":"NEUTRAL","macd_value":-3.6116,"macd_label":"NEUTRAL","pred_direction":"NEUTRAL","pred_confidence":61.5,"pred_target_5d":73.02,"pred_change_pct":-0.65,"pred_forecast_5d":[74.02,73.49,73.21,73.06,73.02],"pred_range_low":68.4,"pred_range_high":77.83,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"OUTFLOW","ff_streak":-1,"ff_net_volume":-495853,"ff_room_pct":95.57,"ff_foreign_pct":33.12,"ff_relative_mag":1.8955,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":1.3654,"vol_ratio_10d":1.693,"vol_change_pct":-6.13,"score":16.3,"error":false},{"symbol":"VCB","date":"2026-04-28","close":59.8,"rsi_value":48.47,"rsi_label":"NEUTRAL","macd_value":0.0354,"macd_label":"NEUTRAL","pred_direction":"NEUTRAL","pred_confidence":80.4,"pred_target_5d":59.89,"pred_change_pct":0.15,"pred_forecast_5d":[59.97,60.01,59.66,59.77,59.89],"pred_range_low":57.89,"pred_range_high":61.95,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"STRONG_OUTFLOW","ff_streak":-5,"ff_net_volume":-412756,"ff_room_pct":32.74,"ff_foreign_pct":37.42,"ff_relative_mag":0.3074,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":0.9641,"vol_ratio_10d":0.8356,"vol_change_pct":-1.32,"score":15.76,"error":false},{"symbol":"TCX","date":"2026-04-28","close":51.1,"rsi_value":47.89,"rsi_label":"NEUTRAL","macd_value":-0.471,"macd_label":"NEUTRAL","pred_direction":"BULLISH","pred_confidence":68.9,"pred_target_5d":51.7,"pred_change_pct":1.17,"pred_forecast_5d":[51.17,51.44,51.66,51.67,51.7],"pred_range_low":49.01,"pred_range_high":54.3,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"OUTFLOW","ff_streak":-1,"ff_net_volume":-162515,"ff_room_pct":90.13,"ff_foreign_pct":51.78,"ff_relative_mag":0.4332,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":0.8197,"vol_ratio_10d":1.2334,"vol_change_pct":1.59,"score":14.11,"error":false},{"symbol":"BVH","date":"2026-04-28","close":71,"rsi_value":38.07,"rsi_label":"NEUTRAL","macd_value":-2.105,"macd_label":"NEUTRAL","pred_direction":"NEUTRAL","pred_confidence":36.9,"pred_target_5d":70.59,"pred_change_pct":-0.58,"pred_forecast_5d":[71.57,71.03,70.94,70.69,70.59],"pred_range_low":62.79,"pred_range_high":77.72,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"INFLOW","ff_streak":2,"ff_net_volume":222096,"ff_room_pct":44.37,"ff_foreign_pct":53.31,"ff_relative_mag":2.7742,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":0.8465,"vol_ratio_10d":0.9203,"vol_change_pct":-1.11,"score":13.96,"error":false},{"symbol":"TPB","date":"2026-04-28","close":16.25,"rsi_value":47.66,"rsi_label":"NEUTRAL","macd_value":-0.0161,"macd_label":"NEUTRAL","pred_direction":"NEUTRAL","pred_confidence":69.7,"pred_target_5d":16.18,"pred_change_pct":-0.43,"pred_forecast_5d":[16.23,16.21,16.15,16.15,16.18],"pred_range_low":15.35,"pred_range_high":17,"pred_model":"timesfm-1.0-200m-pytorch","ff_label":"INFLOW","ff_streak":2,"ff_net_volume":228756,"ff_room_pct":18.22,"ff_foreign_pct":9.64,"ff_relative_mag":0.3418,"vol_label":"NEUTRAL","vol_streak":0,"vol_ratio_20d":0.5927,"vol_ratio_10d":0.673,"vol_change_pct":-0.31,"score":9.17,"error":false}];
+
+const OHLCV_DATA = [{"symbol":"POW","rank":1,"score":43.99,"latest_close":12.65,"dates":["2026-03-30","2026-03-31","2026-04-01","2026-04-02","2026-04-03","2026-04-06","2026-04-07","2026-04-08","2026-04-09","2026-04-10","2026-04-13","2026-04-14","2026-04-15","2026-04-16","2026-04-17","2026-04-20","2026-04-21","2026-04-22","2026-04-23","2026-04-24","2026-04-28"],"closes":[13.05,13,13.05,12.85,12.65,12.4,12.5,13,13,13,13.1,13.15,13.05,13.35,13.25,13.15,13.1,13,12.75,12.8,12.65],"volumes":[13360300,8543100,10934900,11135300,11310100,8428500,5744100,11313600,8734400,13155900,10297600,9614400,10253100,24624300,6797200,7217800,7674300,6087200,21685400,4944700,7007100]},{"symbol":"NVL","rank":2,"score":42.88,"latest_close":20.5,"dates":["2026-03-30","2026-03-31","2026-04-01","2026-04-02","2026-04-03","2026-04-06","2026-04-07","2026-04-08","2026-04-09","2026-04-10","2026-04-13","2026-04-14","2026-04-15","2026-04-16","2026-04-17","2026-04-20","2026-04-21","2026-04-22","2026-04-23","2026-04-24","2026-04-28"],"closes":[13.85,14.15,14.15,13.9,14.3,14.55,14.75,15.75,16.7,16.8,17.2,17.1,17.5,17,17.05,17.15,17.7,18.75,19.2,19.45,20.5],"volumes":[15371800,15917500,13962300,7095900,26691600,23143000,16772400,30279800,81700700,26344600,29274200,23862100,36700200,28122400,16760800,11247700,48772400,41300600,41710500,33645500,42262100]},{"symbol":"VHM","rank":3,"score":42.77,"latest_close":151,"dates":["2026-03-30","2026-03-31","2026-04-01","2026-04-02","2026-04-03","2026-04-06","2026-04-07","2026-04-08","2026-04-09","2026-04-10","2026-04-13","2026-04-14","2026-04-15","2026-04-16","2026-04-17","2026-04-20","2026-04-21","2026-04-22","2026-04-23","2026-04-24","2026-04-28"],"closes":[103,103,110.2,117.9,119.2,117,115,123,122,121.1,122.9,128.9,137,143.1,135.7,145.1,145.8,150.3,149,141.2,151],"volumes":[2582200,1487400,2031500,16320300,6023000,3208900,3160700,5534000,5205200,2500900,3679400,5575500,6586300,8240500,9354800,6841800,5254300,8653100,5700100,6047900,9348000]},{"symbol":"MBB","rank":4,"score":39.31,"latest_close":26,"dates":["2026-03-30","2026-03-31","2026-04-01","2026-04-02","2026-04-03","2026-04-06","2026-04-07","2026-04-08","2026-04-09","2026-04-10","2026-04-13","2026-04-14","2026-04-15","2026-04-16","2026-04-17","2026-04-20","2026-04-21","2026-04-22","2026-04-23","2026-04-24","2026-04-28"],"closes":[25.75,26.45,26.5,26.3,25.95,25.65,25.6,26.6,26.5,26.7,26.45,26.7,26.6,26.3,26.45,26.35,26.3,26.2,26.4,26.2,26],"volumes":[11214500,20965700,18947700,23391700,10974700,11655100,15315200,33405300,14977100,30327300,15029500,16255100,11553900,12841800,8604100,13276300,13041700,8424700,15289400,9074600,12572800]},{"symbol":"SSI","rank":5,"score":36.64,"latest_close":27.65,"dates":["2026-03-30","2026-03-31","2026-04-01","2026-04-02","2026-04-03","2026-04-06","2026-04-07","2026-04-08","2026-04-09","2026-04-10","2026-04-13","2026-04-14","2026-04-15","2026-04-16","2026-04-17","2026-04-20","2026-04-21","2026-04-22","2026-04-23","2026-04-24","2026-04-28"],"closes":[26.55,26.95,27.9,27.55,27,26.95,27.5,29.4,28.75,28.6,28.4,28.7,28.7,28.85,28.55,28.95,28.3,28.15,27.95,27.7,27.65],"volumes":[25942100,34450800,40298800,25165800,27134200,17570600,18136200,65778300,28819900,23553100,21821900,19862500,24445200,26290000,18591300,23633700,21645600,14751100,22078700,10867000,10748300]},{"symbol":"TCB","rank":6,"score":36.34,"latest_close":34.6,"dates":["2026-03-30","2026-03-31","2026-04-01","2026-04-02","2026-04-03","2026-04-06","2026-04-07","2026-04-08","2026-04-09","2026-04-10","2026-04-13","2026-04-14","2026-04-15","2026-04-16","2026-04-17","2026-04-20","2026-04-21","2026-04-22","2026-04-23","2026-04-24","2026-04-28"],"closes":[30.5,30.7,30.8,30.35,29.75,29.05,28.7,30.7,30.9,32.25,31.9,32.05,31.85,31.9,32.25,32.6,32.7,33,33.3,34.25,34.6],"volumes":[6340300,8861500,8787500,7864700,8900100,12541800,15385300,18128900,20809500,30690500,10921700,9838400,12297700,8572900,12197000,12615300,10355500,15089100,12864900,24933500,16775400]},{"symbol":"PNJ","rank":7,"score":34,"latest_close":67,"dates":["2026-03-30","2026-03-31","2026-04-01","2026-04-02","2026-04-03","2026-04-06","2026-04-07","2026-04-08","2026-04-09","2026-04-10","2026-04-13","2026-04-14","2026-04-15","2026-04-16","2026-04-17","2026-04-20","2026-04-21","2026-04-22","2026-04-23","2026-04-24","2026-04-28"],"closes":[108,108,109.3,108.9,108.8,104.6,100,107,110,109,110,109.5,109.2,108.9,111,115,111.9,110,71.7,70,67],"volumes":[1202000,1492200,813000,937100,1010700,705500,1434500,971800,1176800,477400,723700,577200,551200,542200,1411900,1866600,1077600,2344800,1660400,1338800,1616500]},{"symbol":"HPG","rank":8,"score":32.98,"latest_close":27.75,"dates":["2026-03-30","2026-03-31","2026-04-01","2026-04-02","2026-04-03","2026-04-06","2026-04-07","2026-04-08","2026-04-09","2026-04-10","2026-04-13","2026-04-14","2026-04-15","2026-04-16","2026-04-17","2026-04-20","2026-04-21","2026-04-22","2026-04-23","2026-04-24","2026-04-28"],"closes":[26.9,26.9,27.15,27.35,26.65,26.85,26.8,28,28.25,28,27.8,28.55,28.05,27.95,28,28.45,28.55,28.2,27.8,27.9,27.75],"volumes":[41276100,23553000,31503700,50005700,31383300,19748100,13164600,67646600,51607600,35473400,23005200,61934200,29753200,27972100,21399500,26441700,99647300,27745600,41133900,23402000,14071500]},{"symbol":"PLX","rank":9,"score":28.96,"latest_close":36.95,"dates":["2026-03-30","2026-03-31","2026-04-01","2026-04-02","2026-04-03","2026-04-06","2026-04-07","2026-04-08","2026-04-09","2026-04-10","2026-04-13","2026-04-14","2026-04-15","2026-04-16","2026-04-17","2026-04-20","2026-04-21","2026-04-22","2026-04-23","2026-04-24","2026-04-28"],"closes":[41.4,40.4,40.7,40.4,40.2,38.9,38.6,40.5,39.5,41.15,40.7,40.15,39.8,39.1,39.95,39.45,39.35,39,39.3,39.7,36.95],"volumes":[5415300,4149100,4263100,2560600,2933800,3124000,1984000,3490600,2983000,5697200,3019000,2218200,2864800,3333400,2901300,1765400,1986400,1910900,3786500,6401800,6503400]},{"symbol":"BID","rank":10,"score":28.89,"latest_close":40.15,"dates":["2026-03-30","2026-03-31","2026-04-01","2026-04-02","2026-04-03","2026-04-06","2026-04-07","2026-04-08","2026-04-09","2026-04-10","2026-04-13","2026-04-14","2026-04-15","2026-04-16","2026-04-17","2026-04-20","2026-04-21","2026-04-22","2026-04-23","2026-04-24","2026-04-28"],"closes":[39.45,39.4,40.25,39.7,39.05,39.35,39.4,41.45,40.6,40.8,40.35,40.4,40.3,40.2,40.3,40.55,40.4,40.25,41.6,40.75,40.15],"volumes":[6075800,7278600,10071800,7101700,7279600,5679400,4798100,15053900,8138800,8968200,5770800,5565300,6296700,4295800,5789600,5993200,7980700,3619600,23927000,4703800,6600700]}];
+
+const SCHEDULER_STATUS = {"last_run_time":"28/04/2026 15:16 ICT","symbols_success":32,"symbols_failed":0,"status":"success"};
+
+const NEWS_DATA = [{"rank":1,"title":"Tỷ phú Phạm Nhật Vượng tài trợ thêm cho VinFast 5.000 tỷ trong quý 1/2026: Đã thực hiện được bao nhiêu trong cam kết 50.000 tỷ?","source_site":"cafef","url":"https://cafef.vn/ty-phu-pham-nhat-vuong-tai-tro-them-cho-vinfast-5000-ty-trong-quy-1-2026-da-thuc-hien-duoc-bao-nhieu-trong-cam-ket-50000-ty-188260428150739468.chn","published_at":"28/04/2026 15:07","summary":"Đến hết năm 2026, Vingroup có kế hoạch cho VinFast vay mới tối đa 35.000 tỷ đồng, ông Phạm Nhật Vượng cũng cam kết tài trợ cho VinFast 50.000 tỷ đồng.","category":"Doanh nghiệp","symbol":"VIC","matched_symbol":"VIC","sentiment":"POSITIVE","analysis":"Cam kết tài trợ thêm 5.000 tỷ trong Q1/2026 củng cố nguồn vốn cho VinFast — chất xúc tác tích cực cho đường tăng dài hạn của VIC, song giá đã quá mua sau cú nhân 6.5 lần từ đầu năm."},{"rank":2,"title":"Cổ đông nhận nghìn tỷ cổ tức sau dịp lễ","source_site":"cafef","url":"https://cafef.vn/co-dong-nhan-nghin-ty-co-tuc-sau-dip-le-188260428150318644.chn","published_at":"28/04/2026 15:03","summary":"Công ty CP Vinhomes chi 24.600 tỷ đồng tương ứng 6.000 đồng/cổ phiếu, Sabeco sẽ chi hơn 3.800 tỷ đồng, Ngân hàng TMCP Quốc tế Việt Nam chi khoảng 3.063 tỷ đồng... để trả cổ tức cho cổ đông.","category":"Thị trường chứng khoán","symbol":"VHM","matched_symbol":"VHM","sentiment":"POSITIVE","analysis":"Vinhomes chi 24.600 tỷ + Sabeco 3.800 tỷ + VIB 3.063 tỷ là dòng tiền cổ tức rất lớn — đặc biệt tích cực với VHM (sau cú gap up hôm nay), củng cố niềm tin nhóm BĐS dân dụng và các ngân hàng cổ tức cao."},{"rank":3,"title":"Goldman Sachs và Citigroup đồng loạt nâng dự báo giá dầu","source_site":"vneconomy","url":"https://vneconomy.vn/goldman-sachs-va-citigroup-dong-loat-nang-du-bao-gia-dau.htm","published_at":"28/04/2026 14:52","summary":"Trong lúc eo biển Hormuz tiếp tục bị phong tỏa và hạ tầng dầu khí ở các nước Vùng Vịnh khó có thể phục hồi sớm sau khi hứng chịu thiệt hại nghiêm trọng trong cuộc chiến tranh giữa Mỹ và Iran, hai ngân hàng lớn là Goldman Sachs và Citigroup đồng loạt nâng dự báo giá dầu...","category":"Thế giới","symbol":null,"matched_symbol":null,"sentiment":"POSITIVE","analysis":"Goldman Sachs và Citigroup nâng dự báo giá dầu trong bối cảnh eo biển Hormuz căng thẳng — yếu tố hỗ trợ gián tiếp cho PLX, GAS, nhưng dòng tiền nội chưa kịp phản ánh (cả hai vẫn STRONG_OUTFLOW khối ngoại)."},{"rank":4,"title":"Thông báo thay đổi thời gian điều chỉnh giá xăng dầu","source_site":"cafef","url":"https://cafef.vn/thong-bao-thay-doi-thoi-gian-dieu-chinh-gia-xang-dau-188260428150551278.chn","published_at":"28/04/2026 15:05","summary":"Kỳ điều hành giá xăng dầu vào thứ Năm tuần này được đẩy sớm sang thứ Tư, ngày 29-4 do trùng kỳ nghỉ lễ 30-4 và 1-5.","category":"Thị trường","symbol":null,"matched_symbol":null,"sentiment":"NEUTRAL","analysis":"Việc đẩy sớm điều chỉnh giá xăng dầu sang 29/4 do trùng nghỉ lễ là tin thủ tục, không tạo biến động trực tiếp lên cổ phiếu năng lượng (PLX, GAS) trong ngắn hạn."},{"rank":5,"title":"Cả nước có khoảng 7.000 dự án đang cần phải tháo gỡ vướng mắc trong quý 3","source_site":"vietstock","url":"http://vietstock.vn/2026/04/ca-nuoc-co-khoang-7000-du-an-dang-can-phai-thao-go-vuong-mac-trong-quy-3-768-1434556.htm","published_at":"28/04/2026 14:17","summary":"Theo thống kê sơ bộ, cả nước có khoảng 7.000 dự án đang cần phải tháo gỡ vướng mắc và trong quý 3/2026 các địa phương phải lập được danh sách và đề xuất phương án xử lý cụ thể của từng dự án.","category":"Kinh tế","symbol":null,"matched_symbol":null,"sentiment":"NEUTRAL","analysis":"Chủ trương rà soát + tháo gỡ vướng mắc 7.000 dự án trong Q3 là tin trung tính cho nhóm bất động sản (QCG, NVL, PDR, VHM, VIC) — kỳ vọng dài hạn nhưng chưa đủ động lực ngắn hạn."},{"rank":6,"title":"Hàn Quốc vượt qua Anh trở thành thị trường chứng khoán lớn thứ 8 thế giới","source_site":"vietstock","url":"http://vietstock.vn/2026/04/han-quoc-vuot-qua-anh-tro-thanh-thi-truong-chung-khoan-lon-thu-8-the-gioi-773-1434568.htm","published_at":"28/04/2026 14:17","summary":"Theo dữ liệu do Bloomberg tổng hợp, tổng giá trị vốn hóa của các doanh nghiệp niêm yết tại Hàn Quốc đã tăng hơn 45% từ đầu năm nay, lên 4.040 tỷ USD.","category":"Thế giới","symbol":null,"matched_symbol":null,"sentiment":"NEUTRAL","analysis":"Sự vươn lên của thị trường chứng khoán Hàn Quốc (Top 8 thế giới, vốn hóa 4.040 tỷ USD, +45% YTD) phản ánh sức hút cổ phiếu châu Á — bối cảnh tích cực gián tiếp cho dòng vốn vào các thị trường cận biên/mới nổi như Việt Nam."}];
+
+const NEWS_SENTIMENT = "Dòng tin ngày 28/04 nghiêng về tích cực với hai chất xúc tác chính: cam kết tài trợ thêm 5.000 tỷ cho VinFast của tỷ phú Phạm Nhật Vượng (POSITIVE cho hệ sinh thái Vingroup — VIC, VHM) và đợt chi cổ tức nghìn tỷ sau dịp lễ từ Vinhomes (24.600 tỷ), Sabeco và VIB. Goldman Sachs cùng Citigroup nâng dự báo giá dầu trong bối cảnh eo biển Hormuz căng thẳng — yếu tố tích cực gián tiếp cho PLX và GAS. Mặt trung tính chiếm phần còn lại: điều chỉnh sớm kỳ giá xăng dầu do nghỉ lễ, 7.000 dự án bất động sản chờ tháo gỡ vướng mắc trong Q3, và Hàn Quốc vượt Anh trở thành thị trường chứng khoán Top 8 thế giới. Không có headline tiêu cực nổi bật ảnh hưởng trực tiếp tới watchlist hôm nay. Tổng thể, sentiment là tích cực nhưng tập trung vào nhóm Vingroup; nhóm ngân hàng và năng lượng cần thêm thời gian để dòng tiền nội phản ánh kỳ vọng cơ bản.";
+
+const TECHNICAL_SUMMARY = "Toàn cảnh kỹ thuật ngày 28/04 phân hóa rõ: VIC (RSI 82.57) và NVL (RSI 85.10) đã rơi vào vùng quá mua sau đà tăng nóng, trong khi MACD cắt giảm xuất hiện ở POW, MBB, SSI và HPG báo hiệu áp lực giảm ngắn hạn. TimesFM dự báo BEARISH với độ tin cậy cao tại BID (72%), POW (72%), MBB (69.9%) và TCB (69.4%) — nhóm ngân hàng đang chịu áp lực điều chỉnh. Nổi bật chiều tăng là ACB (TimesFM BULLISH 79.1%) và VIB (74.3%), nhưng cả hai đều mâu thuẫn với chuỗi STRONG_OUTFLOW khối ngoại — tín hiệu nội tại không đồng thuận. Ngoại lệ tích cực rõ rệt là TCB (FF STRONG_INFLOW 4 phiên liên tiếp) và VHM (Vol BULLISH 1.64x kèm cú gap up 7%) — cho thấy dòng tiền chọn lọc giữa bối cảnh chỉ số chung yếu. Tổng quan: thị trường thiếu tín hiệu kỹ thuật mạnh đồng thuận, phần lớn lệnh cần volume xác nhận thêm trước khi triển khai.";
+
+const COMBINED_INSIGHTS = "Tin tức tích cực hỗ trợ trực tiếp họ Vingroup — VIC nhận cam kết 5.000 tỷ tài trợ VinFast Q1/2026 và VHM thông báo chi 24.600 tỷ cổ tức — dù VIC đã quá mua RSI 82.57 và VHM gặp STRONG_OUTFLOW khối ngoại 4 phiên. Tín hiệu đồng thuận mạnh nhất hôm nay là TCB: FF STRONG_INFLOW 4 phiên + xu hướng tăng giá rõ ràng (28.7→34.6, +21% trong tháng), dù TimesFM dự báo BEARISH 69.4% — đây là mâu thuẫn tiêu biểu giữa dòng tiền và mô hình AI. Goldman Sachs/Citigroup nâng dự báo giá dầu là yếu tố hỗ trợ gián tiếp cho PLX, GAS, nhưng cả hai mã đều ghi nhận STRONG_OUTFLOW — dòng tiền chưa kịp phản ánh tin cơ bản. Nhóm ngân hàng (BID, MBB, CTG, ACB, VIB) đang chịu áp lực bán ngoại đồng đều, kết hợp Pred BEARISH ở phần lớn — cảnh báo nhịp điều chỉnh tiếp diễn. Triển vọng tổng thể: thị trường giai đoạn phân hóa mạnh — tích cực cho 'họ Vin' nhờ xúc tác cơ bản, thận trọng với nhóm ngân hàng và năng lượng, cần chọn lọc kỹ trong Trade Setups.";
+
+const TRADE_SETUPS = [{"symbol":"TCB","direction":"LONG","type":"SWING","timeframe":"3-5 ngày","entry":35.05,"entry_type":"breakout","entry_note":"Vào lệnh khi giá vượt 35.05 — phá đỉnh phiên 28/04 với volume xác nhận","sl":33.5,"tp1":37,"tp2":39,"rr":"1:1.3","score":8,"position_pct":3,"reasoning":"TCB duy trì xu hướng tăng dài (28.7→34.6, +21% trong tháng) với chuỗi STRONG_INFLOW khối ngoại 4 phiên liên tiếp — tín hiệu dòng tiền mạnh hiếm thấy. RSI 69.88 gần vùng quá mua nhưng MACD trung tính và volume hôm nay 1.25x trung bình chưa cho dấu hiệu đảo chiều. STRONG_INFLOW aligned (+1) — adjusted_score 8/10.","invalidation":"Đóng cửa dưới 33.5 (mất hỗ trợ swing 4/24) hoặc khối ngoại chuyển sang OUTFLOW 2 phiên liên tiếp.","technicals":"RSI: 69.88 (NEUTRAL), MACD: NEUTRAL, TimesFM: BEARISH (69.4%), Khối ngoại: STRONG_INFLOW (4d, room 0.0%), Vol: NEUTRAL (1.25x)","prediction":"TimesFM dự báo BEARISH 69.4% (target 5d 33.62, -2.83%) — mâu thuẫn với pha đẩy giá hiện tại; áp dụng quản trị rủi ro chặt và chốt sớm tại TP1 nếu volume yếu đi.","fundamentals":"Techcombank — ngân hàng tư nhân Top đầu Việt Nam, gắn với hệ sinh thái Vingroup. Cổ tức cổ phiếu thưởng tỷ lệ 67% được TCB triển khai khẳng định vị thế dẫn đầu khối ngân hàng tư nhân."},{"symbol":"VHM","direction":"LONG","type":"SWING","timeframe":"3-5 ngày","entry":151,"entry_type":"market","entry_note":"Vào ngay tại 151 sau cú gap up + đóng cửa cao trong ngày, hoặc chờ pullback nhẹ về 148-149 để tối ưu R:R","sl":143,"tp1":162,"tp2":172,"rr":"1:1.4","score":7,"position_pct":2,"reasoning":"VHM gap up từ 141.2 → 151.0 (+7%) ngày 28/04 với Vol BULLISH 1.64x trung bình 20 phiên — dòng tiền nội đẩy mạnh sau khi Vinhomes công bố chi 24.600 tỷ trả cổ tức (6.000đ/cp). Mặc dù FF STRONG_OUTFLOW -4d, lực mua nội đủ áp đảo. Vol BULLISH đã xác nhận pha đẩy giá.","invalidation":"Đóng cửa dưới 143 (lấp gap đầy) hoặc Vol đảo chiều BEARISH với khối ngoại tiếp tục bán mạnh.","technicals":"RSI: 69.02 (NEUTRAL), MACD: NEUTRAL, TimesFM: BEARISH (39.5%), Khối ngoại: STRONG_OUTFLOW (-4d, room 83.85%), Vol: BULLISH (1.64x)","prediction":"TimesFM dự báo BEARISH với độ tin cậy thấp 39.5% (target 5d 144.72, -4.16%) — không đủ cơ sở phủ định momentum hiện tại; vẫn giữ TP có giới hạn an toàn.","fundamentals":"Vinhomes (VHM) — đầu tàu BĐS dân dụng của Vingroup. Vừa công bố chi cổ tức 24.600 tỷ (6.000đ/cp) — chất xúc tác cơ bản tích cực; hưởng lợi gián tiếp từ chính sách rà soát 7.000 dự án BĐS Q3."}];
+
+const SPECIAL_INTEREST_DATA = [{"symbol":"VIC","date":"2026-04-28","close":225.5,"score":28.28,"narrative":"VIC đóng cửa 225.500đ với RSI 82.57 (vùng quá mua mạnh sau chuỗi tăng dài), MACD trung tính, vol 1.29x trung bình 20 phiên. FF INFLOW +1d (391K cổ phiếu mua ròng) sau chuỗi tăng dài, room ngoại còn 92.98% — chưa có dấu hiệu chốt lời lớn từ khối ngoại. TimesFM dự báo BULLISH nhưng confidence 0.0% (thực chất gần NEUTRAL), forecast 5d trung bình ~230 với target ngày thứ 5 đạt 227.99 (+1.10%). Range dự báo rộng 183.76-273.22 phản ánh độ biến động cao sau cú breakout 6.5 lần từ đầu năm. VIC là tập đoàn đa ngành lớn nhất Việt Nam (vốn hóa >1.6 triệu tỷ VND), kinh doanh BĐS (Vinhomes), bán lẻ, ô tô điện (VinFast), giáo dục, y tế. Năm 2025 ghi nhận doanh thu 331.800 tỷ (+76% YoY), LNST 11.100 tỷ; mục tiêu 2026 doanh thu 485.000 tỷ + LNST 35.000 tỷ (3 lần kết quả 2025). Tin tức nổi bật: tỷ phú Phạm Nhật Vượng cam kết tài trợ thêm 5.000 tỷ cho VinFast trong Q1/2026 (cam kết tổng 50.000 tỷ), củng cố niềm tin vào 'đường đua xanh'. ĐHĐCĐ 22/04 thông qua kế hoạch tham vọng đẩy VIC vào Top 5 vốn hóa Đông Nam Á — chuỗi tin doanh nghiệp tích cực liên tiếp. VIC là cổ phiếu nhịp tăng dài hạn — entry pullback về 215 (vùng hỗ trợ gần 4/23 close 214.5) với SL 205 nếu phá đáy gần. Rủi ro chính: RSI 82.57 trong vùng quá mua nhiều phiên — bất kỳ pha điều chỉnh nào cũng có thể nhanh và sâu, không nên đuổi giá ở vùng đỉnh.","fundamental":{"industry":"Tập đoàn đa ngành (BĐS, bán lẻ, ô tô điện VinFast, giáo dục, y tế)","market_cap_bn_vnd":1600000,"business_summary":"VIC là tập đoàn đa ngành hàng đầu Việt Nam — Vinhomes (BĐS), VinFast (ô tô điện), VinMart (bán lẻ), giáo dục, y tế. Cổ phiếu đã tăng hơn 6.5 lần từ đầu năm 2026.","recent_quarters":[{"quarter":"Năm 2025","revenue_bn":331800,"operating_profit_bn":null,"net_income_bn":11100}],"source_notes":["industry: web (vietnamplus + thoibaotaichinh)","market_cap: web (cafeland 22/4 — 1.6 triệu tỷ)","quarters: web — chỉ có data năm 2025","note: chưa có data Q1/2026 chi tiết"]},"prediction":{"direction":"BULLISH","confidence":0,"target_5d":227.99,"change_pct":1.1},"technicals":{"rsi_value":82.57,"rsi_label":"OVERBOUGHT","macd_label":"NEUTRAL","ff_label":"INFLOW","vol_label":"NEUTRAL"},"trade_setup":{"direction":"LONG","entry":215,"sl":205,"tp1":230,"tp2":245,"rr":"1:1.5","score":4,"adjusted_score":4,"position_pct":0,"conviction_notes":["khoi luong chua xac nhan","low_score_override: adjusted 4 < 7 — informational only"],"valid":true,"low_score_override":true,"reasoning":"Pullback entry về 215 (S gần 4/23) với SL 205 — trade setup informational, không khuyến nghị size lớn vì RSI 82.57 quá mua extreme."},"related_news":[{"title":"Tỷ phú Phạm Nhật Vượng tài trợ thêm cho VinFast 5.000 tỷ trong Q1/2026","source_site":"cafef","url":"https://cafef.vn/ty-phu-pham-nhat-vuong-tai-tro-them-cho-vinfast-5000-ty-trong-quy-1-2026-da-thuc-hien-duoc-bao-nhieu-trong-cam-ket-50000-ty-188260428150739468.chn","published_at":"28/04/2026 15:07","summary":"Vingroup có kế hoạch cho VinFast vay thêm 35.000 tỷ đến hết 2026; ông Phạm Nhật Vượng cam kết tài trợ tổng 50.000 tỷ."},{"title":"VIC tăng trần trong ngày Vingroup họp cổ đông, lập đỉnh vốn hóa mới","source_site":"dnse","url":"https://www.dnse.com.vn/senses/tin-tuc/vic-tang-tran-trong-ngay-vingroup-hop-co-dong-lap-dinh-von-hoa-moi-35218954","published_at":"22/04/2026","summary":"VIC tăng trần lên 207.200 đồng/cp ngày ĐHĐCĐ 22/04, vốn hóa Vingroup vượt mốc 1.6 triệu tỷ đồng."},{"title":"Vingroup đặt mục tiêu bứt phá năm 2026 với lợi nhuận sau thuế 35.000 tỷ đồng","source_site":"vietnamplus","url":"https://www.vietnamplus.vn/vingroup-dat-muc-tieu-but-pha-nam-2026-voi-loi-nhuan-sau-thue-35000-ty-dong-post1106376.vnp","published_at":"22/04/2026","summary":"Vingroup đặt mục tiêu doanh thu thuần 485.000 tỷ (+46% YoY) và LNST 35.000 tỷ (gấp 3 lần kết quả 2025)."},{"title":"Sau cú tăng 6,5 lần, cổ đông kỳ vọng VIC bước vào chu kỳ định giá mới","source_site":"danviet","url":"https://danviet.vn/sau-cu-tang-65-lan-co-dong-ky-vong-vic-buoc-vao-chu-ky-dinh-gia-moi-truoc-dhdcd-2026-d1420593.html","published_at":"21/04/2026","summary":"Cổ phiếu VIC tăng từ 31.350đ đầu năm lên 189.300đ ngày 16/4, tương đương tăng 503,8% (hơn 6 lần)."}]},{"symbol":"VCB","date":"2026-04-28","close":59.8,"score":15.76,"narrative":"VCB đóng cửa 59.800đ với RSI 48.47 (mid range trung tính), MACD trung tính, vol 0.96x trung bình 20 phiên — biên độ vận động chững lại sau cú gap up 4/23. FF STRONG_OUTFLOW 5 phiên liên tiếp (-412K cổ phiếu hôm nay), room ngoại còn 32.74% — áp lực bán ngoại kéo dài đè giá. TimesFM dự báo NEUTRAL với độ tin cậy 80.4%, target 5d 59.89 (gần như đứng giá). Forecast 5d dao động 59.66-60.01 — tín hiệu sideways trong vùng hỗ trợ-kháng cự hiện tại. Vietcombank dẫn đầu ngành ngân hàng Việt Nam với LNTT 2025 đạt 44.020 tỷ (+4% YoY), tiếp tục giữ vị thế 'ngân hàng lợi nhuận lớn nhất' thị trường. Vốn hóa 506.354 tỷ VND, kế hoạch 2026 LNTT tăng 5% và phát hành thêm hơn 1 tỷ cổ phiếu để tăng vốn điều lệ lên 94.000 tỷ. Tin tức ĐHĐCĐ 23/04 thông qua phương án phát hành 6,5% riêng lẻ cộng phát hành cho cổ đông hiện hữu — pha loãng ngắn hạn nhưng tăng năng lực vốn dài hạn để bám sát mục tiêu Basel III. Cổ tức 2024 tiền mặt 4,5% (450đ/cp) đã chi, kế hoạch 2025 trích 20.332 tỷ chia cổ tức tiếp. VCB ở vùng giá hấp dẫn 59-60 sau retrace từ đỉnh 62.8 ngày 4/23, entry 59.0 với SL 57.5 (dưới đáy 4/03 ở 57.7). Tuy nhiên FF STRONG_OUTFLOW + Pred NEUTRAL = thiếu chất xúc tác bứt phá ngắn hạn — phù hợp tích lũy chậm hơn là swing nhanh.","fundamental":{"industry":"Ngân hàng TMCP (Vietcombank — ngân hàng ngoại thương)","market_cap_bn_vnd":506354,"business_summary":"VCB là ngân hàng TMCP Top 1 Việt Nam về lợi nhuận, mạnh về bán buôn (CASA 35-38%, NIM 2.65-2.7%). LNTT 2025 đạt 44.020 tỷ (+4% YoY).","recent_quarters":[{"quarter":"Q1/2026","revenue_bn":19631,"operating_profit_bn":null,"net_income_bn":null},{"quarter":"Năm 2025","revenue_bn":null,"operating_profit_bn":44020,"net_income_bn":null}],"source_notes":["industry: web (Vietstock)","market_cap: web (cafef 24/4 — 506.354 tỷ)","Q1/2026: web (elibook — doanh thu HĐKD ~19.631 tỷ, LNTT +15% YoY ước tính, EPS 1.138đ)","2025 LNTT: web (vietnambiz)"]},"prediction":{"direction":"NEUTRAL","confidence":80.4,"target_5d":59.89,"change_pct":0.15},"technicals":{"rsi_value":48.47,"rsi_label":"NEUTRAL","macd_label":"NEUTRAL","ff_label":"STRONG_OUTFLOW","vol_label":"NEUTRAL"},"trade_setup":{"direction":"LONG","entry":59,"sl":57.5,"tp1":61.5,"tp2":63,"rr":"1:1.7","score":4,"adjusted_score":4,"position_pct":0,"conviction_notes":["low_score_override: adjusted 4 < 7 — informational only"],"valid":true,"low_score_override":true,"reasoning":"Entry 59 tại vùng S sau retrace từ 62.8, SL 57.5 dưới đáy 4/03. Informational only — Pred NEUTRAL + FF STRONG_OUTFLOW thiếu chất xúc tác."},"related_news":[{"title":"ĐHĐCĐ Vietcombank 2026: Thông qua kế hoạch phát hành hơn 1 tỷ cổ phiếu","source_site":"vov","url":"https://vov.vn/doanh-nghiep/dhdcd-vietcombank-2026-thong-qua-ke-hoach-phat-hanh-hon-1-ty-co-phieu-post1286646.vov","published_at":"23/04/2026","summary":"VCB dự kiến phát hành tối đa hơn 1 tỷ cổ phiếu, tăng vốn điều lệ thêm ~10.687 tỷ lên gần 94.000 tỷ."},{"title":"ĐHĐCĐ Vietcombank: Đặt kế hoạch LNTT tăng 5% năm 2026, chi 20.332 tỷ trả cổ tức","source_site":"vietnambiz","url":"https://vietnambiz.vn/live-dhdcd-vietcombank-dat-ke-hoach-tang-von-dieu-le-len-94000-ty-dong-loi-nhuan-tang-5-trong-nam-2026-chi-20332-ty-de-tra-co-tuc-2026423231427876.htm","published_at":"23/04/2026","summary":"Kế hoạch 2026: LNTT tăng 5%, tăng trưởng tín dụng ~10%; chia cổ tức 2025 với tổng 20.332 tỷ."},{"title":"Chủ tịch Vietcombank tiết lộ kế hoạch phát hành riêng lẻ 6,5% cổ phiếu","source_site":"tuoitre","url":"https://tuoitre.vn/chu-tich-vietcombank-tiet-lo-ke-hoach-phat-hanh-rieng-le-6-5-co-phieu-de-tang-von-20260424092418606.htm","published_at":"24/04/2026","summary":"VCB sẽ phát hành riêng lẻ 6,5% cổ phiếu — kết hợp với phát hành cho cổ đông hiện hữu để dồn lực tăng vốn."}]},{"symbol":"FPT","date":"2026-04-28","close":74.4,"score":22.71,"narrative":"FPT đóng cửa 74.400đ với RSI 44.06 (yếu trung tính), MACD -1.53 (NEUTRAL nhưng đường tín hiệu âm), vol 1.18x — biên độ nén lại sau đợt giảm dài. FF STRONG_OUTFLOW 5 phiên (-3.89M cổ phiếu, ff_relative_mag 1.79 — đột biến bán ngoại), room ngoại còn 35.36%. TimesFM dự báo BULLISH với độ tin cậy 51.8% (mức trung bình thấp), target 5d 75.94 (+2.07%). Forecast 5d nghiêng nhẹ tăng dần (74.92→75.94) — nhịp hồi mong manh. FPT là tập đoàn công nghệ thông tin Top đầu Việt Nam, vốn hóa 125.037 tỷ VND. Q1/2026: doanh thu 12.480 tỷ + LNTT 2.804 tỷ (+16,3% YoY), LNST mẹ 2.487 tỷ (+14,4%), EPS 1.460đ (+13,7%); chiến lược 'AI First' với doanh thu AI 2025 đạt 2.612 tỷ (+40,7%). FPT thắng thầu 8 dự án lớn (>10 triệu USD/dự án, +14,3% YoY) trong Q1, đồng thời ký hợp đồng AI hàng chục triệu USD với tập đoàn vật liệu toàn cầu — kinh doanh cốt lõi đang tăng tốc. Tuy nhiên cổ phiếu vẫn giảm hơn 23% YTD và mất 44% so với đỉnh 2025 — Chủ tịch Trương Gia Bình bày tỏ thông cảm với cổ đông tại ĐHĐCĐ 16/04. FPT đang trong vùng hỗ trợ tâm lý 73-74 sau pha giảm dài, entry 74.4 (giá hiện tại) với SL 73.0 (dưới đáy 4/24 ở 73.2). Rủi ro chính: chuỗi STRONG_OUTFLOW chưa dừng + ff_relative_mag 1.79 báo hiệu ngoại bán quyết liệt — chỉ phù hợp khẩu vị 'bottom-fishing' cẩn trọng, không phải swing momentum.","fundamental":{"industry":"Công nghệ thông tin (CNTT) + Viễn thông + Giáo dục","market_cap_bn_vnd":125037,"business_summary":"FPT là tập đoàn CNTT Top đầu Việt Nam — phần mềm (FPT Software), viễn thông (FPT Telecom), giáo dục (FPT University). Chiến lược 'AI First' với doanh thu AI 2025 đạt 2.612 tỷ (+40,7%).","recent_quarters":[{"quarter":"Q1/2026","revenue_bn":12480,"operating_profit_bn":2804,"net_income_bn":2487}],"source_notes":["industry: web (Vietstock + 24hmoney)","market_cap: web (Vietstock — 125.037 tỷ)","Q1/2026: web (vietstock + bbw + dnse — doanh thu 12.480 tỷ, LNTT 2.804 tỷ +16,3%, LNST mẹ 2.487 tỷ +14,4%, EPS 1.460đ +13,7%)"]},"prediction":{"direction":"BULLISH","confidence":51.8,"target_5d":75.94,"change_pct":2.07},"technicals":{"rsi_value":44.06,"rsi_label":"NEUTRAL","macd_label":"NEUTRAL","ff_label":"STRONG_OUTFLOW","vol_label":"NEUTRAL"},"trade_setup":{"direction":"LONG","entry":74.4,"sl":73,"tp1":76.5,"tp2":78.5,"rr":"1:1.5","score":5,"adjusted_score":5,"position_pct":0,"conviction_notes":["low_score_override: adjusted 5 < 7 — informational only"],"valid":true,"low_score_override":true,"reasoning":"Bottom-fishing tại vùng hỗ trợ tâm lý 73-74 sau giảm 44% từ đỉnh, SL 73 dưới đáy 4/24. Informational — chuỗi STRONG_OUTFLOW chưa dừng, không nên size lớn."},"related_news":[{"title":"FPT báo lợi nhuận trước thuế hơn 2.800 tỷ đồng trong quý I/2026","source_site":"dnse","url":"https://www.dnse.com.vn/senses/tin-tuc/fpt-bao-loi-nhuan-truoc-thue-hon-2800-ty-ong-trong-quy-i2026-35219950","published_at":"22/04/2026","summary":"Q1/2026: doanh thu 12.480 tỷ (+8,7%), LNTT 2.804 tỷ (+16,3%), thắng thầu 8 dự án >10 triệu USD/dự án."},{"title":"FPT báo lãi hơn 2.800 tỷ trong Q1, thắng thầu loạt dự án chục triệu USD","source_site":"cafef","url":"https://cafef.vn/fpt-bao-lai-hon-2800-ty-dong-trong-quy-1-thang-thau-loat-du-an-chuc-trieu-usd-188260422223628715.chn","published_at":"22/04/2026","summary":"FPT công bố KQKD Q1/2026 với LNTT 2.804 tỷ + ký hợp đồng AI hàng chục triệu USD với tập đoàn vật liệu toàn cầu."},{"title":"Chủ tịch FPT Trương Gia Bình: Rất thông cảm với cổ đông khi cổ phiếu xuống lâu và sâu","source_site":"tuoitre","url":"https://tuoitre.vn/chu-tich-fpt-truong-gia-binh-rat-thong-cam-voi-co-dong-khi-co-phieu-xuong-lau-va-sau-nhu-vay-20260416173013116.htm","published_at":"16/04/2026","summary":"ĐHĐCĐ FPT 2026: Chủ tịch Trương Gia Bình chia sẻ với cổ đông về đà giảm mạnh của cổ phiếu (-23% YTD, -44% so đỉnh 2025)."},{"title":"Góc nhìn đầu tư: FPT - Vững đà tăng trưởng cùng 'AI First' và những lưu ý quan trọng cho năm 2026","source_site":"24hmoney","url":"https://24hmoney.vn/news/goc-nhin-dau-tu-fpt-vung-da-tang-truong-cung-ai-first-va-nhung-luu-y-quan-trong-cho-nam-2026-c30a2774586.html","published_at":"15/04/2026","summary":"Phân tích triển vọng FPT 2026: mục tiêu doanh thu 58.580 tỷ (+15,8%) + LNTT 11.629 tỷ (+15%); chiến lược AI tạo nền tảng dài hạn."}]},{"symbol":"QCG","date":"2026-04-28","close":13.5,"score":16.5,"narrative":"QCG đóng cửa 13.500đ với RSI 45.89 (trung tính yếu), MACD trung tính, vol 0.52x — thanh khoản rất mỏng. FF OUTFLOW -1d nhẹ (-19,9K cổ phiếu), room ngoại còn 96.20% (gần như chưa giải ngân) — không có lực ngoại hỗ trợ. TimesFM dự báo BULLISH với độ tin cậy 43% (thấp), target 5d 14.33 (+6,15% — mức tăng dự báo cao nhất trong watchlist). Forecast 5d [14.26→14.33] — kỳ vọng dao động ổn định trong vùng cao hơn hiện tại. Quốc Cường Gia Lai (QCG) hoạt động chủ yếu trong bất động sản, thủy điện và cao su. 2025: doanh thu 473.25 tỷ (-35,1% YoY), LNST 170.75 tỷ (+108,3%) — lợi nhuận tăng nhờ doanh thu tài chính 195.5 tỷ từ chuyển nhượng đầu tư; vốn chủ sở hữu 4.744,6 tỷ. QCG đang trong quá trình bán cổ phần tại 2 công ty liên kết (Phạm Gia, Hiệp Phúc) để gọi vốn phục hồi dự án Bắc Phước Kiển trong Q1/2026. Áp lực tài chính lớn: nợ ngắn hạn 3.920 tỷ vượt tài sản ngắn hạn 2.240 tỷ, trong đó 1.680 tỷ liên quan nghĩa vụ thi hành án vụ Trương Mỹ Lan. QCG ở vùng đáy biên độ tháng 12.95-15.4, entry 13.5 với SL 12.8 (dưới đáy gần). Rủi ro pháp lý + thanh khoản thấp đáng lo — đây là ý tưởng mạo hiểm cao, chỉ phù hợp khẩu vị tốc độ cao và không nên giữ qua tin xấu pháp lý.","fundamental":{"industry":"Bất động sản (BĐS) + Thủy điện + Cao su","market_cap_bn_vnd":3700,"business_summary":"QCG (Quốc Cường Gia Lai) thành lập 1994, hoạt động chính trong BĐS, thủy điện và cao su. Quy mô nhỏ hơn nhiều so với nhóm BĐS lớn, đang chịu áp lực từ vụ Trương Mỹ Lan.","recent_quarters":[{"quarter":"Năm 2025","revenue_bn":473.25,"operating_profit_bn":null,"net_income_bn":170.75}],"source_notes":["industry: web (Vietstock + simplywall)","market_cap: ước tính (~13.500đ × 274,5 triệu cp)","quarters: web (cafef + tinnhanhchungkhoan — chỉ có data năm 2025: doanh thu 473.25 tỷ -35,1%, LNST 170.75 tỷ +108,3%)","note: rủi ro pháp lý từ vụ Trương Mỹ Lan — 1.680 tỷ nghĩa vụ thi hành án"]},"prediction":{"direction":"BULLISH","confidence":43,"target_5d":14.33,"change_pct":6.15},"technicals":{"rsi_value":45.89,"rsi_label":"NEUTRAL","macd_label":"NEUTRAL","ff_label":"OUTFLOW","vol_label":"NEUTRAL"},"trade_setup":{"direction":"LONG","entry":13.5,"sl":12.8,"tp1":14.4,"tp2":15.3,"rr":"1:1.3","score":4,"adjusted_score":4,"position_pct":0,"conviction_notes":["low_score_override: adjusted 4 < 7 — informational only"],"valid":true,"low_score_override":true,"reasoning":"Mạo hiểm cao tại vùng đáy biên độ 12.95-15.4. Chỉ thông tin tham khảo — rủi ro pháp lý vụ Trương Mỹ Lan + thanh khoản mỏng."},"related_news":[{"title":"Quốc Cường Gia Lai (QCG) sắp chốt danh sách cổ đông tham gia Đại hội năm 2026","source_site":"tinnhanhchungkhoan","url":"https://www.tinnhanhchungkhoan.vn/quoc-cuong-gia-lai-qcg-sap-chot-danh-sach-co-dong-tham-gia-dai-hoi-nam-2026-post389037.html","published_at":"15/04/2026","summary":"QCG chốt danh sách cổ đông 8/5/2026 cho ĐHĐCĐ năm 2026 — báo cáo kết quả 2025, kế hoạch 2026."},{"title":"QCG dự kiến bán cổ phần tại 2 công ty liên kết để phục hồi dự án Bắc Phước Kiển","source_site":"vnexpress","url":"https://vnexpress.net/tag/qcg-752756","published_at":"10/04/2026","summary":"QCG bán cổ phần tại Phạm Gia + Hiệp Phúc trong Q1/2026 — mối quan tâm là 1.680 tỷ nghĩa vụ thi hành án vụ Trương Mỹ Lan."},{"title":"Tin tức, bài viết mới nhất về Quốc cường gia lai","source_site":"cafef","url":"https://cafef.vn/quoc-cuong-gia-lai.html","published_at":"04/2026","summary":"Tổng hợp tin tức QCG: vấn đề pháp lý dự án Bắc Phước Kiển, kế hoạch cơ cấu lại vốn, và diễn biến giá cổ phiếu."}]},{"symbol":"TCX","date":"2026-04-28","close":51.1,"score":14.11,"narrative":"TCX đóng cửa 51.100đ với RSI 47.89 (trung tính), MACD -0.47 (yếu), vol 0.82x — biên độ tích lũy. FF OUTFLOW -1d nhẹ (-162K cổ phiếu), room ngoại còn 90.13%. TimesFM dự báo BULLISH với độ tin cậy 68.9% (mức tốt), target 5d 51.7 (+1,17%). Forecast tăng đều đặn từ 51.17→51.7 — kỳ vọng tích cực nhưng biên lợi nhuận hẹp. Techcom Securities (TCX) là CTCK Top 3 HOSE với 8,9% thị phần môi giới + Top 1 phát hành trái phiếu doanh nghiệp 86% thị phần (ngoại trừ trái phiếu ngân hàng). Q1/2026: LNTT 1.458 tỷ, doanh thu margin 1.211 tỷ (+69% YoY), dư nợ margin 44.7 tỷ (+47%); vốn hóa 117.890 tỷ VND. ĐHĐCĐ 25/04 thông qua kế hoạch 2026 doanh thu 13.227 tỷ (+26%) + LNTT 7.535 tỷ (+18%), huy động kỷ lục 488 triệu USD vốn quốc tế. Phương án chia cổ phiếu thưởng tỷ lệ 5:1 (462 triệu cổ mới phát hành) khẳng định pha 'tăng vốn lớn' đầu tiên sau khi niêm yết HOSE 21/10/2025. TCX có nền tảng cơ bản vững (margin tăng mạnh, vốn quốc tế dồi dào) + Pred BULLISH 68.9% — entry 51.0 SL 49.8 với mục tiêu nhỏ 52.6/53.5 phù hợp swing thận trọng. Rủi ro: cổ phiếu mới niêm yết (~6 tháng), thanh khoản và biên độ vẫn đang định hình; cần theo dõi sát sau pha pha loãng cổ phiếu thưởng.","fundamental":{"industry":"Chứng khoán (CTCK Kỹ Thương — Techcom Securities, công ty con TCB)","market_cap_bn_vnd":117890,"business_summary":"TCX là CTCK Top 3 HOSE (8,9% thị phần môi giới cổ phiếu) + Top 1 phát hành trái phiếu doanh nghiệp (86% thị phần ngoại trừ TPDN ngân hàng). Hiệu suất tăng trưởng cao nhờ margin và wealth-tech.","recent_quarters":[{"quarter":"Q1/2026","revenue_bn":null,"operating_profit_bn":1458,"net_income_bn":null}],"source_notes":["industry: web (Vietstock + DNSE — listed HOSE 21/10/2025)","market_cap: web (Vietstock 21/4/2026 — 117.890 tỷ)","Q1/2026: web (stockbiz + vietstock — LNTT 1.458 tỷ, doanh thu margin 1.211 tỷ +69% YoY, dư nợ margin 44,7 tỷ +47%)"]},"prediction":{"direction":"BULLISH","confidence":68.9,"target_5d":51.7,"change_pct":1.17},"technicals":{"rsi_value":47.89,"rsi_label":"NEUTRAL","macd_label":"NEUTRAL","ff_label":"OUTFLOW","vol_label":"NEUTRAL"},"trade_setup":{"direction":"LONG","entry":51,"sl":49.8,"tp1":52.6,"tp2":53.5,"rr":"1:1.3","score":5,"adjusted_score":6,"position_pct":0,"conviction_notes":["TimesFM aligned (+1)","low_score_override: adjusted 6 < 7 — informational only"],"valid":true,"low_score_override":true,"reasoning":"Pred BULLISH 68.9% align với entry. Informational — biên độ hẹp 50-53, mới niêm yết 6 tháng, cần theo dõi sau pha loãng cổ phiếu thưởng."},"related_news":[{"title":"TCX: Lợi nhuận trước thuế quý 1/2026 đạt 1.458 tỷ đồng","source_site":"stockbiz","url":"https://stockbiz.vn/tin-tuc/tcx-loi-nhuan-truoc-thue-quy-12026-dat-1458-ty-dong/39494017","published_at":"22/04/2026","summary":"TCBS báo LNTT 1.458 tỷ Q1/2026, doanh thu margin tăng 69% YoY lên 1.211 tỷ (52% tổng doanh thu ròng)."},{"title":"ĐHĐCĐ Chứng khoán Kỹ Thương (TCX) 2026: Tự tin hướng mốc lợi nhuận 7.535 tỷ, huy động kỷ lục nửa tỷ USD","source_site":"baophapluat","url":"https://doanhnhan.baophapluat.vn/dhdcd-chung-khoan-ky-thuong-tcx-2026-tu-tin-huong-moc-loi-nhuan-7-535-ty-dong-huy-dong-ky-luc-nua-ty-usd-don-song-margin.html","published_at":"25/04/2026","summary":"ĐHĐCĐ 25/04 thông qua kế hoạch 2026: doanh thu 13.227 tỷ (+26%), LNTT 7.535 tỷ (+18%); huy động 488 triệu USD vốn quốc tế."},{"title":"ĐHĐCĐ TCBS (TCX) 2026: Chấp nhận 'hy sinh' NIM, phát triển nhiều sản phẩm mới","source_site":"tinnhanhchungkhoan","url":"https://www.tinnhanhchungkhoan.vn/dai-hoi-dong-co-dong-tcbs-tcx-nam-2026-chap-nhan-hy-sinh-nim-phat-trien-nhieu-san-pham-moi-post389515.html","published_at":"25/04/2026","summary":"TCBS chấp nhận 'hy sinh' NIM ngắn hạn để phát triển sản phẩm mới — chia cổ phiếu thưởng tỷ lệ 5:1 (462 triệu cổ mới)."},{"title":"TCBS đặt mục tiêu lợi nhuận hơn 7.500 tỷ, vốn điều lệ tiến sát 28.000 tỷ đồng","source_site":"cafef","url":"https://cafef.vn/tcbs-dat-muc-tieu-loi-nhuan-hon-7500-ty-von-dieu-le-tien-sat-28000-ty-dong-188260403232134773.chn","published_at":"03/04/2026","summary":"TCX có kế hoạch vốn điều lệ 28.000 tỷ và LNTT 7.535 tỷ cho 2026 — bước tăng tốc rõ nét sau khi niêm yết HOSE."}]}];
+
+const DASHBOARD_DATE = "28/04/2026";
+
+const SIG_CSS = {
+  OVERBOUGHT:    "sig-overbought",
+  OVERSOLD:      "sig-oversold",
+  NEUTRAL:       "sig-neutral",
+  BULLISH_CROSS: "sig-bullish-cross",
+  BEARISH_CROSS: "sig-bearish-cross"
+};
+const SIG_VI = {
+  OVERBOUGHT:    "Quá mua",
+  OVERSOLD:      "Quá bán",
+  NEUTRAL:       "Trung tính",
+  BULLISH_CROSS: "Cắt lên",
+  BEARISH_CROSS: "Cắt xuống"
+};
+const PRED_CSS = {
+  BULLISH: "sig-ai-bullish",
+  BEARISH: "sig-ai-bearish",
+  NEUTRAL: "sig-ai-neutral"
+};
+const PRED_VI = {
+  BULLISH: "Tăng",
+  BEARISH: "Giảm",
+  NEUTRAL: "Đi ngang"
+};
+const FF_CSS = {
+  STRONG_INFLOW:  "sig-ff-strong-inflow",
+  INFLOW:         "sig-ff-inflow",
+  OUTFLOW:        "sig-ff-outflow",
+  STRONG_OUTFLOW: "sig-ff-strong-outflow",
+  NEUTRAL:        "sig-ff-neutral"
+};
+const FF_VI = {
+  STRONG_INFLOW:  "Mua ròng mạnh",
+  INFLOW:         "Mua ròng",
+  OUTFLOW:        "Bán ròng",
+  STRONG_OUTFLOW: "Bán ròng mạnh",
+  NEUTRAL:        "Trung tính"
+};
+const VOL_CSS = {
+  STRONG_BULLISH: "sig-vol-strong-bullish",
+  BULLISH:        "sig-vol-bullish",
+  BEARISH:        "sig-vol-bearish",
+  STRONG_BEARISH: "sig-vol-strong-bearish",
+  NEUTRAL:        "sig-vol-neutral"
+};
+const VOL_VI = {
+  STRONG_BULLISH: "Tăng mạnh",
+  BULLISH:        "Tăng có lực",
+  BEARISH:        "Giảm có lực",
+  STRONG_BEARISH: "Giảm mạnh",
+  NEUTRAL:        "Chưa xác nhận"
+};
+const SENTIMENT_CSS = {
+  POSITIVE: "sig-positive",
+  NEGATIVE: "sig-negative",
+  NEUTRAL:  "sig-neutral"
+};
+const SENTIMENT_VI = {
+  POSITIVE: "Tích cực",
+  NEGATIVE: "Tiêu cực",
+  NEUTRAL:  "Trung tính"
+};
+
+function renderHeader() {
+  document.getElementById("dash-date").textContent = DASHBOARD_DATE;
+  const s = SCHEDULER_STATUS;
+  const badge  = document.getElementById("sched-badge");
+  const detail = document.getElementById("sched-detail");
+  const map = { success: ["badge-success", "● Scheduler OK"], partial: ["badge-partial", "◑ Một phần"], failed: ["badge-failed", "✕ Lỗi"], "N/A": ["badge-na", "Chưa có dữ liệu"] };
+  const [cls, txt] = map[s.status] || map["N/A"];
+  badge.className = "badge " + cls;
+  badge.textContent = txt;
+  if (s.status !== "N/A") {
+    detail.textContent = s.last_run_time + " · ✓" + s.symbols_success + " ✗" + s.symbols_failed;
+  }
+}
+
+function renderTable() {
+  const tbody = document.getElementById("signals-tbody");
+  const MUTED = '<span class="sig-muted">\u2014</span>';
+  const isNeutralSignal = v => v == null || v === "" || v === "NEUTRAL" || v === "N/A";
+  const chipOrMuted = (label, cssMap, viMap) => {
+    if (isNeutralSignal(label)) return MUTED;
+    const css = cssMap[label] || "sig-neutral";
+    const vi  = viMap[label] || label;
+    return `<span class="sig ${css}">${vi}</span>`;
+  };
+  SYMBOLS_DATA.forEach((row, i) => {
+    const tr = document.createElement("tr");
+    if (row.error) {
+      tr.innerHTML = `<td>${i+1}</td><td class="sym">${row.symbol}</td><td colspan="16"><span class="sig sig-error">Không có dữ liệu</span></td>`;
+    } else {
+      const allNeutral =
+        isNeutralSignal(row.rsi_label) &&
+        isNeutralSignal(row.macd_label) &&
+        isNeutralSignal(row.ff_label) &&
+        isNeutralSignal(row.vol_label) &&
+        isNeutralSignal(row.pred_direction);
+      if (allNeutral) tr.classList.add("row-all-neutral");
+
+      const rsiChip = chipOrMuted(row.rsi_label, SIG_CSS, SIG_VI);
+      const macdChip = chipOrMuted(row.macd_label, SIG_CSS, SIG_VI);
+      const ffChip  = chipOrMuted(row.ff_label, FF_CSS, FF_VI);
+      const volChip = chipOrMuted(row.vol_label, VOL_CSS, VOL_VI);
+      const predChip = row.pred_direction == null
+        ? '<span class="sig sig-ai-na">N/A</span>'
+        : chipOrMuted(row.pred_direction, PRED_CSS, PRED_VI);
+
+      const ffStreak = row.ff_streak != null ? (row.ff_streak > 0 ? "+" : "") + row.ff_streak + "d" : MUTED;
+      const ffMag = row.ff_relative_mag != null ? row.ff_relative_mag.toFixed(2) + "x" : MUTED;
+      const ffMagCls = row.ff_relative_mag != null && row.ff_relative_mag > 2.0 ? "num-negative" : "";
+      const vRatio = row.vol_ratio_20d != null ? row.vol_ratio_20d.toFixed(2) + "x" : MUTED;
+      const vRatioCls = row.vol_ratio_20d != null && row.vol_ratio_20d >= 2.0 ? "num-positive" : "";
+      const vStreak = row.vol_streak != null ? (row.vol_streak > 0 ? "+" : "") + row.vol_streak + "d" : MUTED;
+      const pConf = row.pred_confidence != null ? row.pred_confidence.toFixed(1) + "%" : MUTED;
+      tr.innerHTML = `
+        <td>${i+1}</td>
+        <td class="sym">${row.symbol}</td>
+        <td>${row.date}</td>
+        <td class="num">${row.close.toLocaleString("vi-VN")}</td>
+        <td class="num">${row.rsi_value.toFixed(2)}</td>
+        <td>${rsiChip}</td>
+        <td class="num">${row.macd_value.toFixed(4)}</td>
+        <td>${macdChip}</td>
+        <td>${ffChip}</td>
+        <td class="num">${ffStreak}</td>
+        <td class="num ${ffMagCls}">${ffMag}</td>
+        <td>${volChip}</td>
+        <td class="num ${vRatioCls}">${vRatio}</td>
+        <td class="num">${vStreak}</td>
+        <td>${predChip}</td>
+        <td class="num">${pConf}</td>
+        <td class="num">${row.pred_target_5d != null ? row.pred_target_5d.toLocaleString("vi-VN") : MUTED}</td>
+        <td class="num ${row.pred_change_pct != null ? (row.pred_change_pct >= 0 ? "num-positive" : "num-negative") : ""}">${row.pred_change_pct != null ? (row.pred_change_pct >= 0 ? "+" : "") + row.pred_change_pct.toFixed(2) + "%" : MUTED}</td>`;
+    }
+    tbody.appendChild(tr);
+  });
+}
+
+function renderCharts() {
+  const grid = document.getElementById("charts-grid");
+  OHLCV_DATA.forEach((item, idx) => {
+    const card = document.createElement("div");
+    card.className = "chart-card" + (idx >= 3 ? " hidden" : "");
+    card.dataset.rank = idx + 1;
+    card.innerHTML = `
+      <div class="chart-title">${item.symbol} &nbsp;·&nbsp; ${item.latest_close.toLocaleString("vi-VN")} &nbsp;·&nbsp; <span style="color:#64748b;font-weight:400">Rank #${item.rank}</span></div>
+      <div class="chart-wrap"><canvas id="c-${item.symbol}"></canvas></div>`;
+    grid.appendChild(card);
+
+    new Chart(document.getElementById("c-" + item.symbol).getContext("2d"), {
+      data: {
+        labels: item.dates,
+        datasets: [
+          {
+            type: "line",
+            label: "Giá đóng cửa",
+            data: item.closes,
+            borderColor: "#2563eb",
+            backgroundColor: "rgba(37,99,235,0.07)",
+            fill: true,
+            yAxisID: "y",
+            tension: 0.25,
+            pointRadius: 2,
+            pointHoverRadius: 5
+          },
+          {
+            type: "bar",
+            label: "Khối lượng",
+            data: item.volumes,
+            backgroundColor: "rgba(148,163,184,0.35)",
+            yAxisID: "y1"
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: "index", intersect: false },
+        plugins: { legend: { display: false } },
+        scales: {
+          x: { ticks: { maxTicksLimit: 8, font: { size: 10 } }, grid: { display: false } },
+          y: {
+            type: "linear", position: "left",
+            ticks: { font: { size: 10 } },
+            title: { display: true, text: "Giá (nghìn đ)", font: { size: 10 } }
+          },
+          y1: {
+            type: "linear", position: "right",
+            grid: { drawOnChartArea: false },
+            ticks: {
+              font: { size: 9 },
+              callback: v => v >= 1e6 ? (v/1e6).toFixed(1)+"M" : v >= 1e3 ? (v/1e3).toFixed(0)+"K" : v
+            },
+            title: { display: true, text: "KL", font: { size: 10 } }
+          }
+        }
+      }
+    });
+  });
+}
+
+function renderNews() {
+  const section = document.getElementById("news-section");
+  const combinedSection = document.getElementById("combined-section");
+  if (!NEWS_DATA || NEWS_DATA.length === 0) {
+    section.style.display = "none";
+    combinedSection.style.display = "none";
+    return;
+  }
+  const list = document.getElementById("news-list");
+  NEWS_DATA.forEach(item => {
+    const sCss = SENTIMENT_CSS[item.sentiment] || "sig-neutral";
+    const sLbl = SENTIMENT_VI[item.sentiment]  || item.sentiment;
+    const symbolTag = item.symbol ? ` · <span class="sym">${item.symbol}</span>` : "";
+    const div = document.createElement("div");
+    div.className = "news-item";
+    div.innerHTML = `
+      <div class="news-rank">${item.rank}</div>
+      <div class="news-content">
+        <div class="news-title"><a href="${item.url}" target="_blank" rel="noopener">${item.title}</a></div>
+        <div class="news-meta">${item.source_site} · ${item.published_at}${symbolTag}</div>
+        <div class="news-analysis">${item.analysis}</div>
+      </div>
+      <div class="news-sentiment-badge"><span class="sig ${sCss}">${sLbl}</span></div>`;
+    list.appendChild(div);
+  });
+  if (NEWS_SENTIMENT) {
+    const overall = document.getElementById("news-sentiment");
+    overall.textContent = NEWS_SENTIMENT;
+    overall.style.display = "block";
+  }
+}
+
+function renderSetups() {
+  const section = document.getElementById("setups-section");
+  if (!TRADE_SETUPS || TRADE_SETUPS.length === 0) {
+    document.getElementById("setups-grid").style.display = "none";
+    document.getElementById("setups-empty").style.display = "block";
+    return;
+  }
+  const grid = document.getElementById("setups-grid");
+  const ENTRY_VI = { market: "Lệnh thị trường", limit: "Lệnh giới hạn", breakout: "Mua khi breakout" };
+  const DIR_CSS  = { LONG: "sig-long", SHORT: "sig-short" };
+  const DIR_VI   = { LONG: "MUA", SHORT: "BÁN" };
+  const TYPE_CSS = { SWING: "sig-swing", POSITIONAL: "sig-positional" };
+  const TYPE_VI  = { SWING: "Swing", POSITIONAL: "Positional" };
+
+  TRADE_SETUPS.forEach(s => {
+    const scorePct = s.score * 10;
+    const fillCls = s.score >= 8 ? "score-fill-high" : s.score >= 5 ? "score-fill-medium" : "score-fill-low";
+    const predHtml = s.prediction
+      ? `<div class="reasoning-tech">🤖 ${s.prediction}</div>`
+      : "";
+    const fundHtml = s.fundamentals
+      ? `<div class="reasoning-fund">📰 ${s.fundamentals}</div>`
+      : "";
+    const card = document.createElement("div");
+    card.className = "setup-card";
+    card.innerHTML = `
+      <div class="setup-header">
+        <div class="setup-symbol">${s.symbol}</div>
+        <div class="setup-badges">
+          <span class="sig ${DIR_CSS[s.direction]}">${DIR_VI[s.direction]}</span>
+          <span class="sig ${TYPE_CSS[s.type]}">${TYPE_VI[s.type]}</span>
+        </div>
+        <div class="setup-score">
+          <div class="score-bar"><div class="score-fill ${fillCls}" style="width:${scorePct}%"></div></div>
+          <span class="score-label">${s.score}/10</span>
+        </div>
+      </div>
+      <div class="setup-levels">
+        <div class="level-item level-entry">
+          <span class="level-label">Entry</span>
+          <span class="level-value">${s.entry.toLocaleString("vi-VN")}</span>
+          <span class="level-note">${ENTRY_VI[s.entry_type] || s.entry_type}</span>
+        </div>
+        <div class="level-item level-sl">
+          <span class="level-label">Stop Loss</span>
+          <span class="level-value">${s.sl.toLocaleString("vi-VN")}</span>
+        </div>
+        <div class="level-item level-tp1">
+          <span class="level-label">TP1</span>
+          <span class="level-value">${s.tp1.toLocaleString("vi-VN")}</span>
+        </div>
+        <div class="level-item level-tp2">
+          <span class="level-label">TP2</span>
+          <span class="level-value">${s.tp2.toLocaleString("vi-VN")}</span>
+        </div>
+        <div class="level-item level-rr">
+          <span class="level-label">R:R</span>
+          <span class="level-value">${s.rr}</span>
+        </div>
+      </div>
+      <div class="setup-meta">
+        <span>⏱ ${s.timeframe}</span>
+        <span>💰 ${s.position_pct}% danh mục</span>
+      </div>
+      <div class="setup-reasoning">
+        <div class="reasoning-tech">📊 ${s.technicals}</div>
+        ${predHtml}
+        ${fundHtml}
+        <div class="reasoning-text">${s.reasoning}</div>
+      </div>
+      <div class="setup-invalidation">❌ Hủy bỏ nếu: ${s.invalidation}</div>`;
+    grid.appendChild(card);
+  });
+}
+
+function renderSpecialInterest() {
+  const section = document.getElementById("special-interest-section");
+  if (!SPECIAL_INTEREST_DATA || SPECIAL_INTEREST_DATA.length === 0) {
+    section.style.display = "none";
+    return;
+  }
+  section.style.display = "";
+  const grid = document.getElementById("special-grid");
+  const DIR_CSS  = { LONG: "sig-long", SHORT: "sig-short" };
+  const DIR_VI   = { LONG: "MUA", SHORT: "BÁN" };
+  const ENTRY_VI = { market: "Lệnh thị trường", limit: "Lệnh giới hạn", breakout: "Mua khi breakout" };
+  const fmtBn = v => v != null ? v.toLocaleString("vi-VN") + " tỷ" : "—";
+
+  SPECIAL_INTEREST_DATA.forEach(item => {
+    const fd = item.fundamental || {};
+    const ts = item.trade_setup || null;
+    const news = Array.isArray(item.related_news) ? item.related_news : [];
+    const quarters = Array.isArray(fd.recent_quarters) ? fd.recent_quarters : [];
+    const scoreChipTone = item.score >= 60 ? "sig-ff-inflow"
+                         : item.score >= 40 ? "sig-neutral"
+                         : "sig-ff-outflow";
+
+    const industryLine = fd.industry ? `<p><strong>Ngành:</strong> ${fd.industry}</p>` : "";
+    const capLine = fd.market_cap_bn_vnd != null
+      ? `<p><strong>Vốn hóa:</strong> ${fd.market_cap_bn_vnd.toLocaleString("vi-VN")} tỷ VND</p>`
+      : "";
+    const summaryLine = fd.business_summary
+      ? `<p>${fd.business_summary}</p>`
+      : "";
+    const quarterRows = quarters.map(q => `
+      <tr>
+        <td>${q.quarter || "—"}</td>
+        <td>${fmtBn(q.revenue_bn)}</td>
+        <td>${fmtBn(q.operating_profit_bn)}</td>
+        <td>${fmtBn(q.net_income_bn)}</td>
+      </tr>`).join("");
+    const quarterBlock = quarters.length ? `
+      <table class="special-fund-table">
+        <thead>
+          <tr><th>Quý</th><th>Doanh thu</th><th>LN hoạt động</th><th>LNST</th></tr>
+        </thead>
+        <tbody>${quarterRows}</tbody>
+      </table>` : `<p class="special-news-empty">Không có dữ liệu tài chính gần nhất.</p>`;
+
+    let setupHtml = "";
+    if (ts && ts.valid) {
+      const scorePct = (ts.adjusted_score || 0) * 10;
+      const fillCls = (ts.adjusted_score || 0) >= 8 ? "score-fill-high"
+                     : (ts.adjusted_score || 0) >= 5 ? "score-fill-medium"
+                     : "score-fill-low";
+      const lowChip = ts.low_score_override
+        ? `<span class="low-score-chip">Điểm thấp — tham khảo</span>` : "";
+      const notes = Array.isArray(ts.conviction_notes) && ts.conviction_notes.length
+        ? `<div class="reasoning-tech">📝 ${ts.conviction_notes.join(" · ")}</div>` : "";
+      setupHtml = `
+        <div class="setup-card">
+          <div class="setup-header">
+            <div class="setup-symbol">${item.symbol}</div>
+            <div class="setup-badges">
+              <span class="sig ${DIR_CSS[ts.direction] || ""}">${DIR_VI[ts.direction] || ts.direction}</span>
+              ${lowChip}
+            </div>
+            <div class="setup-score">
+              <div class="score-bar"><div class="score-fill ${fillCls}" style="width:${scorePct}%"></div></div>
+              <span class="score-label">${ts.adjusted_score ?? ts.score ?? 0}/10</span>
+            </div>
+          </div>
+          <div class="setup-levels">
+            <div class="level-item level-entry">
+              <span class="level-label">Entry</span>
+              <span class="level-value">${ts.entry != null ? ts.entry.toLocaleString("vi-VN") : "—"}</span>
+            </div>
+            <div class="level-item level-sl">
+              <span class="level-label">Stop Loss</span>
+              <span class="level-value">${ts.sl != null ? ts.sl.toLocaleString("vi-VN") : "—"}</span>
+            </div>
+            <div class="level-item level-tp1">
+              <span class="level-label">TP1</span>
+              <span class="level-value">${ts.tp1 != null ? ts.tp1.toLocaleString("vi-VN") : "—"}</span>
+            </div>
+            <div class="level-item level-tp2">
+              <span class="level-label">TP2</span>
+              <span class="level-value">${ts.tp2 != null ? ts.tp2.toLocaleString("vi-VN") : "—"}</span>
+            </div>
+            <div class="level-item level-rr">
+              <span class="level-label">R:R</span>
+              <span class="level-value">${ts.rr || "—"}</span>
+            </div>
+          </div>
+          <div class="setup-meta">
+            <span>💰 ${ts.position_pct}% danh mục</span>
+          </div>
+          ${notes}
+          <div class="reasoning-text">${ts.reasoning || ""}</div>
+        </div>`;
+    }
+
+    const newsItems = news.map(n => `
+      <div class="special-news-item">
+        <a href="${n.url}" target="_blank" rel="noopener">${n.title}</a>
+        <div class="special-news-meta">${n.source_site} · ${n.published_at}</div>
+      </div>`).join("");
+    const newsBlock = news.length
+      ? `<div class="special-news-list"><h4>Tin liên quan</h4>${newsItems}</div>`
+      : `<div class="special-news-list"><h4>Tin liên quan</h4><div class="special-news-empty">Không có tin liên quan trong 14 ngày gần nhất.</div></div>`;
+
+    const card = document.createElement("article");
+    card.className = "special-symbol-card";
+    card.innerHTML = `
+      <header class="special-header">
+        <span class="special-sym">${item.symbol}</span>
+        <span class="special-close">Giá đóng cửa ${item.close != null ? item.close.toLocaleString("vi-VN") : "—"} · ${DASHBOARD_DATE}</span>
+        <span class="special-score-chip ${scoreChipTone}">Điểm ${(item.score ?? 0).toFixed(1)}/100</span>
+      </header>
+      <div class="special-narrative">${item.narrative || ""}</div>
+      <div class="special-fundamental-grid">
+        <div class="special-fund-block">
+          <h4>Thông tin cơ bản</h4>
+          ${industryLine}${capLine}${summaryLine || '<p class="special-news-empty">Chưa có mô tả.</p>'}
+        </div>
+        <div class="special-fund-block">
+          <h4>Kết quả quý gần nhất (tỷ VND)</h4>
+          ${quarterBlock}
+        </div>
+      </div>
+      <div class="special-setup-wrapper">${setupHtml}</div>
+      ${newsBlock}`;
+    grid.appendChild(card);
+  });
+}
+
+function showTopN(n) {
+  const total = OHLCV_DATA.length;
+  document.querySelectorAll(".chart-card").forEach(card => {
+    card.classList.toggle("hidden", parseInt(card.dataset.rank) > n);
+  });
+  document.querySelectorAll(".toggle-btn").forEach(btn => {
+    btn.classList.toggle("active", parseInt(btn.dataset.n) === n);
+    const btnN = parseInt(btn.dataset.n);
+    btn.disabled = btnN > total;
+    btn.style.opacity = btnN > total ? "0.4" : "1";
+  });
+}
+
+function exportPNG() {
+  const btn = document.getElementById("png-btn");
+  btn.disabled = true;
+  btn.textContent = "Đang xuất...";
+  showTopN(10);
+  setTimeout(() => {
+    html2canvas(document.querySelector(".container"), {
+      scale: 2,
+      useCORS: true,
+      backgroundColor: "#f8fafc"
+    }).then(canvas => {
+      const link = document.createElement("a");
+      const dateStr = DASHBOARD_DATE.replace(/\//g, "");
+      link.download = "dashboard_" + dateStr + ".png";
+      link.href = canvas.toDataURL("image/png");
+      link.click();
+      btn.disabled = false;
+      btn.textContent = "⬇ Xuất PNG";
+    }).catch(() => {
+      btn.disabled = false;
+      btn.textContent = "⬇ Xuất PNG";
+    });
+  }, 500);
+}
+
+window.onload = function () {
+  renderHeader();
+  renderTable();
+  renderCharts();
+  renderNews();
+  renderSetups();
+  renderSpecialInterest();
+  document.getElementById("ai-summary").textContent = TECHNICAL_SUMMARY;
+  document.getElementById("combined-insights").textContent = COMBINED_INSIGHTS;
+  document.getElementById("gen-time").textContent = new Date().toLocaleString("vi-VN");
+  const total = OHLCV_DATA.length;
+  document.querySelectorAll(".toggle-btn").forEach(btn => {
+    const n = parseInt(btn.dataset.n);
+    if (n > total) { btn.disabled = true; btn.style.opacity = "0.4"; }
+  });
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,275 @@
+================================================================================
+AIMTS DASHBOARD BYTE-BY-BYTE COMPARISON REPORT
+================================================================================
+Working: D:\0 Vibe Coding\vnstock-mcp\.dashboards\aimts_dashboard_20260424.html
+Broken:  D:\0 Vibe Coding\vnstock-mcp\.dashboards\aimts_dashboard_20260429_v3.html
+
+Working file size: 112,060 bytes | 878 lines
+Broken  file size: 75,778 bytes | 878 lines
+
+------------------------------------------------------------
+1. SCRIPT TAG COUNT
+------------------------------------------------------------
+Working: 3 script opening tags
+Broken:  3 script opening tags
+
+  Working script #1: byte 173-258: <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js">
+  Working script #2: byte 270-360: <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js">
+  Working script #3: byte 20705-20713: <script>
+  Broken  script #1: byte 173-258: <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js">
+  Broken  script #2: byte 270-360: <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js">
+  Broken  script #3: byte 20705-20713: <script>
+
+</body> positions: Working @ byte 105339, Broken @ byte 74094
+Last </script> pos: Working @ byte 105329, Broken @ byte 74084
+
+------------------------------------------------------------
+2. INIT FUNCTION -- CRITICAL DIFFERENCE
+------------------------------------------------------------
+Working init: window.onload
+Broken  init: (function init
+
+>>> ROOT CAUSE #1: The init function pattern is different!
+
+Working (line ~860):  window.onload = function () { renderHeader(); ... };
+  -> Waits for ALL external resources (Chart.js, html2canvas) to load before executing.
+  -> This is the CORRECT pattern for a dashboard that loads Chart.js from CDN in <head>.
+
+Broken (line ~860):   (function init() { renderHeader(); ... })();
+  -> This is an IIFE (Immediately Invoked Function Expression).
+  -> It executes IMMEDIATELY when the <script> tag is parsed by the browser.
+  -> At this point, Chart.js (loaded from CDN in <head> line 7) may NOT have finished downloading.
+  -> IF Chart is undefined when the IIFE fires, new Chart() throws ReferenceError.
+  -> JavaScript then aborts the entire script block -- every function after the
+     crash is skipped. The dashboard renders as EMPTY/blank.
+
+  EVEN IF Chart.js has already loaded (e.g., from browser cache), the IIFE
+  still fires BEFORE the DOM is fully constructed, which means
+  document.getElementById("signals-tbody") may not exist yet.
+  (Technically the <tbody id="signals-tbody"> is defined before the <script>
+   tag, so it IS available, but it is a timing risk.)
+
+------------------------------------------------------------
+3. SYMBOLS_DATA FIELD DIFFERENCES -- SECOND CRITICAL ISSUE
+------------------------------------------------------------
+
+Working SYMBOLS_DATA: 32 rows
+Broken  SYMBOLS_DATA: 32 rows
+
+Working row 0 keys (29): ['close', 'date', 'error', 'error_msg', 'ff_foreign_pct', 'ff_label', 'ff_net_volume', 'ff_relative_mag', 'ff_room_pct', 'ff_streak', 'macd_label', 'macd_value', 'pred_change_pct', 'pred_confidence', 'pred_direction', 'pred_forecast_5d', 'pred_model', 'pred_range_high', 'pred_range_low', 'pred_target_5d', 'rsi_label', 'rsi_value', 'score', 'symbol', 'vol_change_pct', 'vol_label', 'vol_ratio_10d', 'vol_ratio_20d', 'vol_streak']
+Broken  row 0 keys (26): ['close', 'date', 'error', 'ff_foreign_pct', 'ff_label', 'ff_relative_mag', 'ff_room_pct', 'ff_streak', 'macd_label', 'pred_change_pct', 'pred_confidence', 'pred_direction', 'pred_forecast_5d', 'pred_model', 'pred_range_high', 'pred_range_low', 'pred_target_5d', 'rsi_label', 'rsi_value', 'score', 'symbol', 'vol_change_pct', 'vol_label', 'vol_ratio_10d', 'vol_ratio_20d', 'vol_streak']
+
+Keys ONLY in working: ['error_msg', 'ff_net_volume', 'macd_value']
+Keys ONLY in broken:  []
+
+=== Per-key presence check across ALL rows ===
+Key                          Working     Broken    W/Total    B/Total
+------------------------- ---------- ---------- ---------- ----------
+close                             32         32 32/32       32/32      
+date                              32         32 32/32       32/32      
+error                             32          0 32/32       0/32      
+error_msg                          0          0 0/32       0/32      
+ff_foreign_pct                    32         32 32/32       32/32      
+ff_label                          32         32 32/32       32/32      
+ff_net_volume                     32          0 32/32       0/32      
+ff_relative_mag                   32         32 32/32       32/32      
+ff_room_pct                       32         32 32/32       32/32      
+ff_streak                         32         32 32/32       32/32      
+macd_label                        32         32 32/32       32/32      
+macd_value                        32          0 32/32       0/32      
+pred_change_pct                   32         32 32/32       32/32      
+pred_confidence                   32         32 32/32       32/32      
+pred_direction                    32         32 32/32       32/32      
+pred_forecast_5d                  32         32 32/32       32/32      
+pred_model                        32         32 32/32       32/32      
+pred_range_high                   32         32 32/32       32/32      
+pred_range_low                    32         32 32/32       32/32      
+pred_target_5d                    32         32 32/32       32/32      
+rsi_label                         32         32 32/32       32/32      
+rsi_value                         32         32 32/32       32/32      
+score                             32         32 32/32       32/32      
+symbol                            32         32 32/32       32/32      
+vol_change_pct                    32         32 32/32       32/32      
+vol_label                         32         32 32/32       32/32      
+vol_ratio_10d                     32         32 32/32       32/32      
+vol_ratio_20d                     32         32 32/32       32/32      
+vol_streak                        32         32 32/32       32/32      
+
+>>> CRITICAL: 32 rows MISSING macd_value field entirely:
+  Row 0: POW
+  Row 1: VHM
+  Row 2: NVL
+  Row 3: MBB
+  Row 4: TCB
+  Row 5: SSI
+  Row 6: PNJ
+  Row 7: HPG
+  Row 8: PLX
+  Row 9: BID
+  Row 10: HDB
+  Row 11: VIC
+  Row 12: CTG
+  Row 13: ACB
+  Row 14: VIB
+  Row 15: MSN
+  Row 16: SAB
+  Row 17: VJC
+  Row 18: STB
+  Row 19: FPT
+  ... and 12 more
+
+  The renderTable() JS function at line 504 does:
+    row.macd_value.toFixed(4)
+  If macd_value is undefined, this throws TypeError and crashes
+  the entire renderTable() call. No rows are appended to the table.
+  Then renderCharts(), renderNews(), renderSetups(), renderSpecialInterest()
+  never execute (the crash aborts the IIFE).
+
+>>> ALSO: 32 rows have macd_value=null (not missing, but null):
+  Row 0: POW
+  Row 1: VHM
+  Row 2: NVL
+  Row 3: MBB
+  Row 4: TCB
+  Row 5: SSI
+  Row 6: PNJ
+  Row 7: HPG
+  Row 8: PLX
+  Row 9: BID
+  Row 10: HDB
+  Row 11: VIC
+  Row 12: CTG
+  Row 13: ACB
+  Row 14: VIB
+  Row 15: MSN
+  Row 16: SAB
+  Row 17: VJC
+  Row 18: STB
+  Row 19: FPT
+
+  null.toFixed(4) also throws TypeError. Same crash behavior.
+
+------------------------------------------------------------
+4. HTML HEAD SECTION (<!DOCTYPE ... </head>)
+------------------------------------------------------------
+IDENTICAL (byte-for-byte match)
+
+------------------------------------------------------------
+5. CSS SECTION (<style>...</style>)
+------------------------------------------------------------
+IDENTICAL (byte-for-byte match)
+
+------------------------------------------------------------
+6. TABLE <thead> + <tbody> STRUCTURE
+------------------------------------------------------------
+<thead>: IDENTICAL (byte-for-byte match)
+<tbody>: IDENTICAL (byte-for-byte match -- both are empty templates)
+
+------------------------------------------------------------
+7. OHLCV_DATA DIFFERENCES
+------------------------------------------------------------
+Working OHLCV rows: 10
+Broken  OHLCV rows: 10
+Working first date: '2026-03-25'
+Broken  first date: '30/03'
+
+NOTE: OHLCV dates show different formats:
+  Working uses "YYYY-MM-DD" (e.g., 2026-03-25)
+  Broken  uses "DD/MM" (e.g., 30/03)
+  Both are valid Chart.js labels, just differently formatted.
+
+------------------------------------------------------------
+8. SCHEDULER_STATUS FORMAT DIFFERENCES
+------------------------------------------------------------
+Working: '{"last_run_time":"24/04/2026 15:16 ICT","symbols_success":32,"symbols_failed":0,"status":"success"}'
+Broken:  '{"last_run_time":"2026-04-28 15:16 ICT","symbols_success":32,"symbols_failed":0,"status":"success"}'
+
+NOTE: Working uses DD/MM/YYYY date format ("24/04/2026 15:16 ICT")
+      Broken uses YYYY-MM-DD format ("2026-04-28 15:16 ICT")
+      Both work for display, just differently formatted.
+
+------------------------------------------------------------
+9. COMPLETE LINE-BY-LINE DIFF (data constants stripped)
+------------------------------------------------------------
+Total diff lines: 2
+
+Full comparison (note: stripped versions written to:
+  D:\0 Vibe Coding\vnstock-mcp\compare_results.txt.w_stripped.html
+  D:\0 Vibe Coding\vnstock-mcp\compare_results.txt.b_stripped.html
+
+--- Line 850 ---
+  W: 'window.onload = function () {'
+  B: '(function init() {'
+--- Line 865 ---
+  W: '};'
+  B: '})();'
+
+================================================================================
+10. ROOT CAUSE SUMMARY
+================================================================================
+
+DIFF LINES in stripped files: 2
+  - Expected: ~2 lines should differ (the init function invocation)
+  - Non-init diffs: 1
+
+ROOT CAUSE #1 -- INIT PATTERN (FATAL):
+  The broken dashboard uses an IIFE "(function init() { ... })();" instead of
+  "window.onload = function () { ... };".
+
+  An IIFE executes synchronously during HTML parsing. At that moment:
+  a) Chart.js (CDN <script> in <head>) may not have finished downloading
+  b) If Chart is undefined, new Chart() throws and the entire script aborts
+
+  The working dashboard uses window.onload, which waits for ALL external
+  resources to finish loading before executing any rendering functions.
+  This is the CORRECT pattern.
+
+ROOT CAUSE #2 -- MISSING macd_value FIELD (FATAL):
+  The broken SYMBOLS_DATA is missing the "macd_value" field from rows.
+  renderTable() at JS line 504 calls: row.macd_value.toFixed(4)
+  without a null/undefined guard. If macd_value is absent, this throws
+  TypeError: Cannot read properties of undefined (reading "toFixed")
+  which also aborts the script block.
+
+  Rows missing macd_value: 32 / 32 total
+  Symbols: ['POW', 'VHM', 'NVL', 'MBB', 'TCB', 'SSI', 'PNJ', 'HPG', 'PLX', 'BID', 'HDB', 'VIC', 'CTG', 'ACB', 'VIB', 'MSN', 'SAB', 'VJC', 'STB', 'FPT', 'PDR', 'SHB', 'GVR', 'SSB', 'BCM', 'MWG', 'QCG', 'GAS', 'VCB', 'TCX', 'BVH', 'TPB']
+
+EXECUTION ORDER (assuming IIFE fires and Chart IS loaded):
+  1. renderHeader()       -- succeeds (no external deps)
+  2. renderTable()        -- CRASHES at line 504 (macd_value undefined)
+  3. renderCharts()       -- NEVER REACHED
+  4. renderNews()         -- NEVER REACHED
+  5. renderSetups()       -- NEVER REACHED
+  6. renderSpecialInterest() -- NEVER REACHED
+  7. ai-summary text      -- NEVER REACHED
+  8. combined-insights    -- NEVER REACHED
+
+RESULT: The header renders (date + badge), but the entire table body,
+  charts, news, combined insights, trade setups, and special interest
+  sections are EMPTY. This matches the "shows empty" symptom.
+
+EXECUTION ORDER (if macd_value WERE present but Chart.js not loaded):
+  1. renderHeader()       -- succeeds
+  2. renderTable()        -- succeeds
+  3. renderCharts()       -- CRASHES at new Chart() (Chart undefined)
+  4-8. Everything after   -- NEVER REACHED
+
+RESULT: Header + table visible, but charts/news/setups/special/insights
+  sections are empty.
+
+STATIC HTML STRUCTURE:
+  2 lines differ -- only the init function pattern.
+
+SECTION-BY-SECTION SUMMARY:
+  <head> section:    MATCH
+  <style> CSS:       MATCH
+  <thead> structure: MATCH
+  <tbody> structure: MATCH (both empty templates)
+  Init function:     DIFFER (IIFE vs window.onload)
+  SYMBOLS_DATA:      DIFFER (missing macd_value field)
+  OHLCV_DATA:        DIFFER (dates format: YYYY-MM-DD vs DD/MM)
+  SCHEDULER_STATUS:  DIFFER (date format: DD/MM/YYYY vs YYYY-MM-DD)
+
+================================================================================
+END OF REPORT
+================================================================================

@@ -1564,33 +1564,26 @@ def compute_trade_setup_metrics(
         news_negative_count: How many recent news for this symbol have NEGATIVE sentiment
                             (Claude classifies; default 0 means SHORT gate fails).
         allow_low_score: When True (used by the Special Interest deep-dive section),
-                         setups with adjusted_score < 7 still return valid=True (as long
-                         as R:R + level-sign + SHORT-gate pass). position_pct is forced
-                         to 0 and an informational note is added to conviction_notes.
+                         ALL gates are bypassed — R:R minimum, SHORT gate, and score
+                         minimum. The tool always returns valid=true with position_pct=0
+                         and low_score_override=true. conviction_notes carry specific
+                         warnings about which gates would have failed under normal rules.
                          Default False preserves the existing Trade Setups behavior.
     """
     direction = direction.upper()
 
     # Step 1: R:R + level validation
     rr_valid, rr_str, rr_value, rr_err = _compute_rr(entry, sl, tp1, direction)
-    if not rr_valid:
-        return json.dumps(
-            {
-                "symbol":              symbol.upper(),
-                "valid":               False,
-                "error_msg":           rr_err,
-                "rr":                  None,
-                "rr_value":            None,
-                "passes_min_rr":       False,
-                "passes_short_gate":   None,
-                "adjusted_score":      None,
-                "position_pct":        None,
-                "conviction_notes":    [],
-                "allow_low_score":     allow_low_score,
-                "low_score_override":  False,
-            },
-            ensure_ascii=False,
-        )
+
+    # ── allow_low_score gateway: bypass ALL structural/financial gates ──────
+    # When True (Special Interest section), every setup card is shown regardless
+    # of quality. All failures are downgraded to conviction_notes warnings.
+    if allow_low_score and not rr_valid:
+        # R:R computation itself failed (entry==sl or wrong sign).
+        # Still produce a card — mark R:R as "N/A" and flag the reason.
+        rr_str = "N/A"
+        rr_value = 0.0
+        rr_valid = True  # pretend the math succeeded so we can continue
 
     passes_min_rr = rr_value >= _MIN_ACCEPTABLE_RR
 
@@ -1623,28 +1616,46 @@ def compute_trade_setup_metrics(
     position_pct = _position_pct_for(adjusted)
 
     # Low-score override for Special Interest section:
-    # If caller opted in and the score is below the position bracket, return
-    # position_pct=0 + informational note instead of gating the setup out.
+    # When caller opted in, ALL failed gates are downgraded to conviction_notes
+    # warnings instead of returning valid=false. position_pct is forced to 0
+    # and low_score_override=true whenever ANY gate would have failed.
+    # If the setup passes ALL gates naturally (healthy setup), normal behavior
+    # is preserved — no override, normal position_pct.
     low_score_override = False
-    if allow_low_score and position_pct is None:
-        position_pct = 0
-        low_score_override = True
-        notes = notes + [
-            f"low_score_override: adjusted {adjusted} < 7 — informational only"
-        ]
+    if allow_low_score:
+        bypass_notes: list = []
+        if rr_err:
+            bypass_notes.append(f"levels invalid ({rr_err}) — informational only")
+        if not passes_min_rr:
+            bypass_notes.append(f"R:R {rr_value} < {_MIN_ACCEPTABLE_RR} — informational only")
+        if not tp2_valid:
+            bypass_notes.append("tp2 direction invalid — informational only")
+        if direction == "SHORT" and not gate_pass:
+            bypass_notes.append(
+                "SHORT gate failed (need RSI>70, MACD=BEARISH_CROSS, >=1 NEGATIVE news) "
+                "— informational only"
+            )
+        if position_pct is None:
+            bypass_notes.append(f"low_score_override: adjusted {adjusted} < 7 — informational only")
+
+        if bypass_notes:
+            low_score_override = True
+            position_pct = 0
+            notes = notes + bypass_notes
 
     # Step 5: aggregate validity
     invalid_reasons: list = []
-    if not passes_min_rr:
-        invalid_reasons.append(f"R:R {rr_value} < {_MIN_ACCEPTABLE_RR}")
-    if not tp2_valid:
-        invalid_reasons.append("tp2 must be beyond tp1 in same direction")
-    if direction == "SHORT" and not gate_pass:
-        invalid_reasons.append(
-            "SHORT gate failed (need RSI>70, MACD=BEARISH_CROSS, >=1 NEGATIVE news)"
-        )
-    if position_pct is None:
-        invalid_reasons.append(f"adjusted score {adjusted} below 7 — no position bracket")
+    if not allow_low_score:
+        if not passes_min_rr:
+            invalid_reasons.append(f"R:R {rr_value} < {_MIN_ACCEPTABLE_RR}")
+        if not tp2_valid:
+            invalid_reasons.append("tp2 must be beyond tp1 in same direction")
+        if direction == "SHORT" and not gate_pass:
+            invalid_reasons.append(
+                "SHORT gate failed (need RSI>70, MACD=BEARISH_CROSS, >=1 NEGATIVE news)"
+            )
+        if position_pct is None:
+            invalid_reasons.append(f"adjusted score {adjusted} below 7 — no position bracket")
 
     is_valid = len(invalid_reasons) == 0
 

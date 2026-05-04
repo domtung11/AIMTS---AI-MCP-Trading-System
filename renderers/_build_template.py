@@ -8,78 +8,117 @@ Usage:
 
 Output: writes to renderers/template.html (overwrites).
 
-Not a regular module — kept in the package folder so a future maintainer can
-rebuild the template if the canonical dashboard file is regenerated.
+Handles both compact JSON (separators=(",",":")) and pretty-printed JSON.
 """
 from __future__ import annotations
 
-import re
 import sys
 from pathlib import Path
 
 
-# Each entry: (variable_name, regex_for_whole_declaration, replacement)
-# The regex captures `const NAME = <VALUE>;` where <VALUE> is an
-# object `{...}`, array `[...]`, string `"..."`, or template literal `` `...` ``.
-REPLACEMENTS: list[tuple[str, str]] = [
-    # Array / object data — capture from `const NAME = [` or `const NAME = {`
-    # through matching closing `];` or `};` at beginning of line.
-    ("SYMBOLS_DATA",          "array"),
-    ("OHLCV_DATA",            "array"),
-    ("SCHEDULER_STATUS",      "object"),
-    ("NEWS_DATA",             "array"),
-    ("NEWS_SENTIMENT",        "template_literal"),
-    ("TECHNICAL_SUMMARY",     "template_literal"),
-    ("COMBINED_INSIGHTS",     "template_literal"),
-    ("TRADE_SETUPS",          "array"),
-    ("SPECIAL_INTEREST_DATA", "array"),
-    ("DASHBOARD_DATE",        "string"),
-]
+REQUIRED_KEYS = (
+    "SYMBOLS_DATA", "OHLCV_DATA", "SCHEDULER_STATUS", "NEWS_DATA",
+    "NEWS_SENTIMENT", "TECHNICAL_SUMMARY", "COMBINED_INSIGHTS",
+    "TRADE_SETUPS", "SPECIAL_INTEREST_DATA", "DASHBOARD_DATE",
+)
 
 
-def build_pattern(name: str, kind: str) -> re.Pattern[str]:
-    """Return a regex that matches the whole `const NAME = VALUE;` declaration."""
-    prefix = rf"const\s+{re.escape(name)}\s*=\s*"
-    if kind == "array":
-        # From `[` to the next `\n];` on its own line. DOTALL to span newlines.
-        value = r"\[.*?\n\];"
-    elif kind == "object":
-        # From `{` to `\n};`.
-        value = r"\{.*?\n\};"
-    elif kind == "template_literal":
-        # From backtick to matching backtick followed by `;`. DOTALL.
-        value = r"`.*?`;"
-    elif kind == "string":
-        # From `"` to matching `";` on same line (no escaped quotes in these).
-        value = r'"[^"]*";'
+def _find_decl_end(text: str, start: int) -> int:
+    """Given position just after `const KEY = `, return position after `;`.
+
+    Handles JSON arrays `[...];`, objects `{...};`, strings `"...";`,
+    and template literals `` `...`; `` by scanning for balanced brackets.
+    """
+    i = start
+    # Skip whitespace
+    while i < len(text) and text[i] in " \t":
+        i += 1
+    if i >= len(text):
+        raise ValueError("empty value after =")
+
+    first = text[i]
+    if first == '"':
+        # JSON string: scan for closing unescaped "
+        i += 1
+        while i < len(text):
+            if text[i] == '\\':
+                i += 2
+            elif text[i] == '"':
+                i += 1
+                break
+            else:
+                i += 1
+    elif first == '`':
+        # Template literal: scan for closing unescaped `
+        i += 1
+        while i < len(text):
+            if text[i] == '\\':
+                i += 2
+            elif text[i] == '`':
+                i += 1
+                break
+            else:
+                i += 1
+    elif first in '[{':
+        # JSON array or object: count brackets
+        depth = 0
+        in_string = False
+        escape = False
+        while i < len(text):
+            ch = text[i]
+            if escape:
+                escape = False
+            elif ch == '\\':
+                escape = True
+            elif ch == '"' and not in_string:
+                in_string = True
+            elif ch == '"' and in_string:
+                in_string = False
+            elif not in_string:
+                if ch == first:
+                    depth += 1
+                elif (first == '[' and ch == ']') or (first == '{' and ch == '}'):
+                    depth -= 1
+                    if depth == 0:
+                        i += 1
+                        break
+            i += 1
     else:
-        raise ValueError(f"unknown kind {kind!r}")
-    return re.compile(prefix + value, re.DOTALL)
+        raise ValueError(f"unexpected first char: {first!r}")
+
+    # Scan past optional whitespace to semicolon
+    while i < len(text) and text[i] in " \t":
+        i += 1
+    if i < len(text) and text[i] == ';':
+        return i + 1
+    raise ValueError(f"expected ; at position {i}, got {text[i:i+10]!r}")
 
 
 def build_template(source_html: str) -> str:
     """Given the full known-good HTML, replace each data block with its placeholder."""
     result = source_html
-    for name, kind in REPLACEMENTS:
-        pattern = build_pattern(name, kind)
-        placeholder_decl = f"const {name} = /*<<{name}>>*/;"
-        matches = list(pattern.finditer(result))
-        if len(matches) != 1:
-            raise RuntimeError(
-                f"expected exactly 1 match for {name} ({kind}), "
-                f"got {len(matches)}"
-            )
-        result = pattern.sub(placeholder_decl, result, count=1)
+    for key in REQUIRED_KEYS:
+        prefix = f"const {key} ="
+        idx = result.find(prefix)
+        if idx == -1:
+            raise RuntimeError(f"const {key} = not found in source")
+        # Position after "const KEY = "
+        val_start = idx + len(prefix)
+        end = _find_decl_end(result, val_start)
+        placeholder_decl = f"const {key} = /*<<{key}>>*/;"
+        result = result[:idx] + placeholder_decl + result[end:]
+
     # Sanity: all 10 placeholders present
-    for name, _kind in REPLACEMENTS:
-        if f"/*<<{name}>>*/" not in result:
-            raise RuntimeError(f"placeholder for {name} missing after build")
+    for key in REQUIRED_KEYS:
+        if f"/*<<{key}>>*/" not in result:
+            raise RuntimeError(f"placeholder for {key} missing after build")
     return result
 
 
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
-        print("usage: python renderers/_build_template.py <known_good_html_path>", file=sys.stderr)
+        print("usage: python renderers/_build_template.py <known_good_html_path>",
+              file=sys.stderr)
         return 2
     src = Path(argv[1])
     if not src.exists():
@@ -88,9 +127,9 @@ def main(argv: list[str]) -> int:
     source_html = src.read_text(encoding="utf-8")
     template = build_template(source_html)
     out = Path(__file__).parent / "template.html"
-    # Preserve LF line endings (write_bytes does not translate).
     out.write_bytes(template.encode("utf-8"))
-    print(f"wrote {out} ({len(template)} chars, {len(template.encode('utf-8'))} bytes)", file=sys.stderr)
+    print(f"wrote {out} ({len(template)} chars, {len(template.encode('utf-8'))} bytes)",
+          file=sys.stderr)
     return 0
 
 

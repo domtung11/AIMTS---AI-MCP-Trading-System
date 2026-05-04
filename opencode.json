@@ -1,0 +1,26 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "deepseek/deepseek-chat",
+  "mcp": {
+    "vnstock": {
+      "type": "local",
+      "command": [
+        "C:\\Users\\Tung Manh Do\\.venv\\Scripts\\python.exe",
+        "D:\\0 Vibe Coding\\vnstock-mcp\\start_with_timesfm.py"
+      ],
+      "enabled": true,
+      "timeout": 60000,
+      "environment": {
+        "PYTHONUNBUFFERED": "1"
+      }
+    }
+  },
+  "permission": {
+    "edit": "allow",
+    "bash": "allow",
+    "task": "allow",
+    "webfetch": "allow",
+    "websearch": "allow",
+    "question": "allow"
+  }
+}
