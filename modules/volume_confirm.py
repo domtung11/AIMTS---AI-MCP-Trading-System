@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 # Constants ────────────────────────────────────────────────────────────────
 
 PRICE_CHANGE_NOISE_PCT = 0.1   # |%change| < 0.1% -> treat as flat -> NEUTRAL
-LOOKBACK_DAYS = 30             # calendar days back from target (gives ~22 trading days)
+LOOKBACK_DAYS = 120            # calendar days back from target (gives ~80 trading days)
 AVG_WINDOW_PRIMARY = 20        # 20-day baseline (drives signal_label)
 AVG_WINDOW_DISPLAY = 10        # 10-day baseline (display only)
 HIGH_VOL_RATIO_DEFAULT = 1.5
@@ -346,8 +346,8 @@ def _compute_avg_volumes(
     valid_10 = [_safe_int(r.get("volume")) for r in last_10]
     valid_10 = [v for v in valid_10 if v is not None and v >= 0]
 
-    avg_20 = round(sum(valid_20) / len(valid_20), 2) if len(valid_20) >= AVG_WINDOW_PRIMARY else None
-    avg_10 = round(sum(valid_10) / len(valid_10), 2) if len(valid_10) >= AVG_WINDOW_DISPLAY else None
+    avg_20 = round(sum(valid_20) / len(valid_20), 2) if len(valid_20) >= 5 else None
+    avg_10 = round(sum(valid_10) / len(valid_10), 2) if len(valid_10) >= 3 else None
 
     return avg_20, avg_10
 

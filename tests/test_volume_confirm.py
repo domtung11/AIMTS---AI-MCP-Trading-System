@@ -226,18 +226,18 @@ class TestRatioComputation:
 
     def test_avg_returns_none_if_insufficient(self):
         from modules.volume_confirm import _compute_avg_volumes
-        # Only 5 rows -> avg_20 None, avg_10 None (need 10+)
-        rows = _make_ohlcv_rows(5, baseline_vol=1_000_000)
+        # Only 2 rows -> avg_20 None, avg_10 None (need 5+/3+)
+        rows = _make_ohlcv_rows(2, baseline_vol=1_000_000)
         avg_20, avg_10 = _compute_avg_volumes(rows)
         assert avg_20 is None
         assert avg_10 is None
 
     def test_avg_10d_with_partial_20d(self):
         from modules.volume_confirm import _compute_avg_volumes
-        # 12 rows -> avg_10 ok, avg_20 None
+        # 12 rows -> avg_10 ok (3+), avg_20 ok (5+) — both compute with partial data
         rows = _make_ohlcv_rows(12, baseline_vol=750_000)
         avg_20, avg_10 = _compute_avg_volumes(rows)
-        assert avg_20 is None
+        assert avg_20 == pytest.approx(750_000)
         assert avg_10 == pytest.approx(750_000)
 
     def test_avg_skips_nan_volumes(self):
@@ -246,8 +246,8 @@ class TestRatioComputation:
         # Inject one NaN volume
         rows[5]["volume"] = float("nan")
         avg_20, _ = _compute_avg_volumes(rows)
-        # 19 valid rows of 1M each => avg=1M, but len < 20 so avg_20 should be None
-        assert avg_20 is None
+        # 19 valid rows of 1M each => avg=1M (len >= 5 now passes)
+        assert avg_20 == pytest.approx(1_000_000)
 
 
 # ---------------------------------------------------------------------------
