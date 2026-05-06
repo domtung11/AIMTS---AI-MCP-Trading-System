@@ -107,10 +107,10 @@ def _vol_forecast_bearish_bullish_pred(d: dict):
 def _vol_macd_bullish_bearish_cross(d: dict):
     if d.get("vol_label") in ("STRONG_BULLISH", "BULLISH") and d.get(
         "macd_label"
-    ) == "BEARISH_CROSS":
+    ) in ("BEARISH_CROSS", "BEARISH"):
         return _make(
             "Vol/MACD",
-            f"Vol={d.get('vol_label')} but MACD=BEARISH_CROSS",
+            f"Vol={d.get('vol_label')} but MACD={d.get('macd_label')}",
         )
     return None
 
@@ -118,10 +118,10 @@ def _vol_macd_bullish_bearish_cross(d: dict):
 def _vol_macd_bearish_bullish_cross(d: dict):
     if d.get("vol_label") in ("STRONG_BEARISH", "BEARISH") and d.get(
         "macd_label"
-    ) == "BULLISH_CROSS":
+    ) in ("BULLISH_CROSS", "BULLISH"):
         return _make(
             "Vol/MACD",
-            f"Vol={d.get('vol_label')} but MACD=BULLISH_CROSS",
+            f"Vol={d.get('vol_label')} but MACD={d.get('macd_label')}",
         )
     return None
 
@@ -152,7 +152,7 @@ def _unconfirmed_move(d: dict):
     if d.get("vol_label") != "NEUTRAL":
         return None
     rsi_active = d.get("rsi_label") in ("OVERBOUGHT", "OVERSOLD")
-    macd_active = d.get("macd_label") in ("BULLISH_CROSS", "BEARISH_CROSS")
+    macd_active = d.get("macd_label") in ("BULLISH_CROSS", "BEARISH_CROSS", "BULLISH", "BEARISH")
     if rsi_active or macd_active:
         return _make(
             "Unconfirmed move",

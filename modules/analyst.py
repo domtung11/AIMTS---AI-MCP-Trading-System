@@ -382,10 +382,13 @@ def _rsi_label(rsi_value: float) -> str:
 
 def _macd_label(macd_line: pd.Series, signal_line: pd.Series) -> str:
     """
-    Detect crossover using the last two rows.
-    BULLISH_CROSS : MACD crossed above signal line.
-    BEARISH_CROSS : MACD crossed below signal line.
-    NEUTRAL       : No crossover on the most recent bar.
+    Detect crossover using the last two rows + return current posture.
+
+    BULLISH_CROSS : MACD crossed above signal line this bar.
+    BEARISH_CROSS : MACD crossed below signal line this bar.
+    BULLISH       : MACD is above signal line (no cross this bar).
+    BEARISH       : MACD is below signal line (no cross this bar).
+    NEUTRAL       : Not enough data (first bar).
     """
     if len(macd_line) < 2:
         return "NEUTRAL"
@@ -397,4 +400,9 @@ def _macd_label(macd_line: pd.Series, signal_line: pd.Series) -> str:
         return "BULLISH_CROSS"
     if prev_diff > 0 and curr_diff <= 0:
         return "BEARISH_CROSS"
+    # No cross — return current posture
+    if curr_diff > 0:
+        return "BULLISH"
+    if curr_diff < 0:
+        return "BEARISH"
     return "NEUTRAL"

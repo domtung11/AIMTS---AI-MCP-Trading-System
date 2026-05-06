@@ -149,6 +149,8 @@ def test_rsi_score_extremity(rsi, expected):
 @pytest.mark.parametrize("macd,expected", [
     ("BULLISH_CROSS", 15),
     ("BEARISH_CROSS", 15),
+    ("BULLISH", 10),
+    ("BEARISH", 10),
     ("NEUTRAL", 0),
     (None, 0),
     ("INVALID", 0),

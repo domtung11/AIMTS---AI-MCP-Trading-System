@@ -70,9 +70,14 @@ def _compute_rsi_score(rsi_value: Optional[float]) -> float:
 
 
 def _compute_macd_score(macd_label: Optional[str]) -> int:
-    """Component B: MACD crossover 0 or 15."""
+    """Component B: MACD 0/10/15.
+    
+    Crossover events get 15, posture (BULLISH/BEARISH) gets 10.
+    """
     if macd_label in ("BULLISH_CROSS", "BEARISH_CROSS"):
         return 15
+    if macd_label in ("BULLISH", "BEARISH"):
+        return 10
     return 0
 
 
@@ -179,9 +184,9 @@ def compute_alignment(
         elif pred_dir == "BEARISH" and rsi_value > 60:
             detail["rsi_agrees"] = True
 
-    if pred_dir == "BULLISH" and macd_label == "BULLISH_CROSS":
+    if pred_dir == "BULLISH" and macd_label in ("BULLISH_CROSS", "BULLISH"):
         detail["macd_agrees"] = True
-    elif pred_dir == "BEARISH" and macd_label == "BEARISH_CROSS":
+    elif pred_dir == "BEARISH" and macd_label in ("BEARISH_CROSS", "BEARISH"):
         detail["macd_agrees"] = True
 
     if pred_dir == "BULLISH" and ff_label in ("INFLOW", "STRONG_INFLOW"):
@@ -396,7 +401,7 @@ def apply_conviction_adjustments(
     # Vol = NEUTRAL while RSI/MACD non-NEUTRAL → unconfirmed move warning
     if vol_label == "NEUTRAL":
         rsi_active = rsi_label in ("OVERBOUGHT", "OVERSOLD")
-        macd_active = macd_label in ("BULLISH_CROSS", "BEARISH_CROSS")
+        macd_active = macd_label in ("BULLISH_CROSS", "BEARISH_CROSS", "BULLISH", "BEARISH")
         if rsi_active or macd_active:
             notes.append("khoi luong chua xac nhan")
 
@@ -415,14 +420,14 @@ def passes_short_gate(
     macd_label: Optional[str],
     news_negative_count: int,
 ) -> bool:
-    """SHORT gate: RSI > 70 AND MACD = BEARISH_CROSS AND >=1 NEGATIVE news.
+    """SHORT gate: RSI > 70 AND MACD BEARISH (/CROSS) AND >=1 NEGATIVE news.
 
     Plan-agent F6: news_negative_count is supplied by caller because sentiment
     is classified by Claude (POSITIVE/NEGATIVE/NEUTRAL is not in DB schema).
     """
     if rsi_value is None or rsi_value <= 70:
         return False
-    if macd_label != "BEARISH_CROSS":
+    if macd_label not in ("BEARISH_CROSS", "BEARISH"):
         return False
     if news_negative_count < 1:
         return False

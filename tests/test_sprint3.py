@@ -147,7 +147,8 @@ class TestMacdLabel:
         from modules.analyst import _macd_label
         macd_line = pd.Series([4.0, 5.0, 6.0])   # always above signal
         signal_line = pd.Series([3.0, 3.0, 3.0])
-        assert _macd_label(macd_line, signal_line) == "NEUTRAL"
+        # No cross — MACD above signal → BULLISH posture (not NEUTRAL/cross)
+        assert _macd_label(macd_line, signal_line) == "BULLISH"
 
     def test_single_row_returns_neutral(self):
         from modules.analyst import _macd_label
