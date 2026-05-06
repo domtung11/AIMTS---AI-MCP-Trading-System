@@ -509,6 +509,39 @@ def save_special_interest_cache(symbol: str, bundle_json: str) -> str:
 
 
 @mcp.tool()
+def get_special_interest_bundle(symbol: str, max_age_hours: float = 24.0) -> str:
+    """
+    Build a complete Special Interest deep-dive bundle for one symbol.
+
+    Replaces the manual 6-step flow from orchestrator Section 6.8:
+    cache check -> web fetch -> fundamental parse -> news query ->
+    trade setup (allow_low_score=True) -> narrative -> cache save.
+
+    One call per Special Interest symbol instead of ~6-8 manual calls.
+
+    Args:
+        symbol: Stock ticker e.g. 'FPT', 'VCB'.
+        max_age_hours: Cache TTL for fundamental + news data. Default 24.
+
+    Returns:
+        JSON with full SPECIAL_INTEREST_DATA entry (orchestrator Section 6.8.1 schema).
+        On error: {symbol, error: "..."}.
+    """
+    from modules.si_bundle import build_si_bundle
+    try:
+        # Build the technical bundle first (we're inside server.py, so this is direct)
+        bundle = _bundle_for_symbol(symbol)
+        entry = build_si_bundle(symbol, bundle=bundle, max_age_hours=max_age_hours)
+        return json.dumps(entry, ensure_ascii=False, default=str)
+    except Exception as exc:
+        logger.error("get_special_interest_bundle(%s) failed: %s", symbol, exc)
+        return json.dumps(
+            {"symbol": symbol.upper(), "error": str(exc)},
+            ensure_ascii=False,
+        )
+
+
+@mcp.tool()
 def remove_from_special_interest(symbol: str) -> str:
     """
     Unflag a symbol from the deep-dive section.
