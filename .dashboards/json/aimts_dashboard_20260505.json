@@ -1,0 +1,37 @@
+{
+  "SYMBOLS_DATA": [
+    {
+      "symbol": "VIB",
+      "date": "2026-05-05",
+      "close": 15.95,
+      "rsi_value": 33.52,
+      "rsi_label": "NEUTRAL",
+      "macd_label": "NEUTRAL",
+      "pred_direction": "BULLISH",
+      "pred_confidence": 69,
+      "ff_label": "STRONG_OUTFLOW",
+      "vol_label": "NEUTRAL",
+      "score": 37.59,
+      "score_breakdown": {},
+      "alignment_detail": {},
+      "conflicts": [],
+      "validation_status": "fixed",
+      "short_gate_tech_pass": false,
+      "error": false
+    }
+  ],
+  "OHLCV_DATA": [],
+  "SCHEDULER_STATUS": {
+    "last_run_time": "05/05/2026 15:16 ICT",
+    "symbols_success": 32,
+    "symbols_failed": 0,
+    "status": "success"
+  },
+  "NEWS_DATA": [],
+  "NEWS_SENTIMENT": "",
+  "TECHNICAL_SUMMARY": "Test",
+  "COMBINED_INSIGHTS": "Test",
+  "TRADE_SETUPS": [],
+  "SPECIAL_INTEREST_DATA": [],
+  "DASHBOARD_DATE": "05/05/2026"
+}
