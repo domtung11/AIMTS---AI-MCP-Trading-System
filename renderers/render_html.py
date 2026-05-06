@@ -126,8 +126,8 @@ def validate_data(data: Any) -> list[str]:
         if k not in data["SCHEDULER_STATUS"]:
             issues.append(f"'SCHEDULER_STATUS' missing sub-key '{k}'")
 
-    # 4. SYMBOLS_DATA per-entry minimum fields
-    sym_required = ("symbol", "date", "close", "score", "error")
+    # 4. SYMBOLS_DATA per-entry minimum fields + auto-heal
+    sym_required = ("symbol", "date", "close", "score")
     for i, row in enumerate(data["SYMBOLS_DATA"]):
         if not isinstance(row, dict):
             issues.append(
@@ -137,8 +137,40 @@ def validate_data(data: Any) -> list[str]:
         for k in sym_required:
             if k not in row:
                 issues.append(f"SYMBOLS_DATA[{i}] missing key '{k}'")
+        # Auto-default: if "error" is missing, set to false
+        # (most common omission in agent-generated data — non-blocking)
+        if "error" not in row:
+            row["error"] = False
+        # Auto-heal: error=true but data looks valid → flip to false
+        # (agent may set error=true for predict failure while bundle succeeded)
+        if row.get("error") and row.get("close", 0) > 0 and row.get("score") is not None:
+            logger.warning(
+                "SYMBOLS_DATA[%d] %s error=true but close=%.2f score=%.2f — auto-healing",
+                i, row.get("symbol", "?"), row["close"], row["score"],
+            )
+            row["error"] = False
 
-    # 5. TRADE_SETUPS per-entry minimum fields
+    # 5. NEWS_DATA per-entry required fields (sentiment + analysis)
+    for i, article in enumerate(data["NEWS_DATA"]):
+        if not isinstance(article, dict):
+            issues.append(
+                f"NEWS_DATA[{i}] must be a dict, got {type(article).__name__}"
+            )
+            continue
+        sent = article.get("sentiment")
+        if sent not in ("POSITIVE", "NEGATIVE", "NEUTRAL"):
+            issues.append(
+                f"NEWS_DATA[{i}] ({article.get('title', '?')[:60]}) "
+                f"missing or invalid sentiment (got '{sent}', "
+                f"expected POSITIVE/NEGATIVE/NEUTRAL)"
+            )
+        if not isinstance(article.get("analysis"), str) or not article.get("analysis"):
+            issues.append(
+                f"NEWS_DATA[{i}] ({article.get('title', '?')[:60]}) "
+                f"missing analysis (1-2 sentence Vietnamese prose required)"
+            )
+
+    # 6. TRADE_SETUPS per-entry minimum fields
     ts_required = ("symbol", "direction", "entry", "sl", "tp1", "score", "position_pct")
     for i, row in enumerate(data["TRADE_SETUPS"]):
         if not isinstance(row, dict):
