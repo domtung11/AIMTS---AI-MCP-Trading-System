@@ -389,6 +389,36 @@ def add_to_watchlist(symbol: str, include_predictions: bool = False) -> str:
     if result["status"] == "added":
         onboard = _onboard_symbol(symbol, include_predictions=include_predictions)
         result["onboarding"] = onboard
+        # Auto-fetch today's data for the newly-added symbol so it has
+        # current signals immediately (the next scheduled EOD run may be
+        # 24h away). Best-effort — failures are logged but non-blocking.
+        try:
+            from datetime import date as _date
+            from modules.holiday import is_trading_day as _is_td
+            _td_ok, _ = _is_td(_date.today())
+            if _td_ok:
+                from modules.fetcher import fetch_price_history as _fph
+                from modules.storage import upsert_price_history as _uph
+                from modules.analyst import compute_signals as _cs
+                _t = _date.today().isoformat()
+                _source = result.get("source", "VCI")
+                _df = _fph(symbol, _t, _t, _source)
+                if len(_df) > 0:
+                    _uph(_df, symbol, _source)
+                    _cs(symbol, force=True)
+                    # Also fetch today's foreign flow + volume signals
+                    from config import get_settings as _cfg
+                    if _cfg().foreign_flow_enabled:
+                        from modules.foreign_flow import fetch_realtime_batch as _ff
+                        _ff([symbol], _t, _source)
+                    if _cfg().volume_confirm_enabled:
+                        from modules.volume_confirm import compute_volume_batch as _vol
+                        _vol([symbol], _t)
+                    result["today_fetch"] = "ok"
+                    logger.info("add_to_watchlist: fetched today data for %s", symbol)
+        except Exception as _exc:
+            logger.warning("add_to_watchlist: today_fetch skipped for %s: %s", symbol, _exc)
+            result["today_fetch"] = str(_exc)
     return json.dumps(result, ensure_ascii=False, default=str)
 
 
