@@ -162,9 +162,11 @@ def _query_news_for_symbol(symbol: str, days: int = 14, limit: int = 5) -> list[
 
 
 def _build_si_trade_setup(bundle_raw: dict, direction: str = "LONG") -> dict:
-    """Build a trade setup dict for Special Interest with allow_low_score=True.
+    """Build a trade setup dict for Special Interest using PA3 conviction formula.
 
-    Uses sensible defaults based on the current close price.
+    Calls modules.scoring.apply_conviction_adjustments(5, ...) — the same
+    formula used by compute_trade_setup_metrics. No more hardcoded
+    base_conviction or boilerplate "tham khao" reasoning.
     """
     close = bundle_raw.get("close")
     if not close:
@@ -180,61 +182,71 @@ def _build_si_trade_setup(bundle_raw: dict, direction: str = "LONG") -> dict:
         from modules.scoring import (
             compute_rr,
             apply_conviction_adjustments,
-            passes_short_gate,
             MIN_ACCEPTABLE_RR,
         )
-
-        # Pick base_conviction based on signal strength
-        base_conviction = 6
-        ff_label = bundle_raw.get("ff_label")
-        pred_dir = bundle_raw.get("pred_direction")
-        if ff_label and "STRONG_INFLOW" in ff_label:
-            base_conviction += 1
-        if pred_dir and pred_dir == "BULLISH":
-            base_conviction += 1
-        base_conviction = min(base_conviction, 8)
 
         rr_valid, rr_str, rr_val, rr_err = compute_rr(entry, sl, tp1, direction)
         if not rr_valid:
             rr_val = 0.0
             rr_str = "N/A"
 
-        conviction_notes: list[str] = []
-        adjusted = base_conviction
-        # Under allow_low_score, we always return valid=true
-        # The scoring functions can be called but we construct manually
-        position_pct = 0  # informational only
+        adjusted, notes = apply_conviction_adjustments(
+            base_score=5,
+            direction=direction,
+            pred_dir=bundle_raw.get("pred_direction"),
+            pred_confidence=bundle_raw.get("pred_confidence"),
+            ff_label=bundle_raw.get("ff_label"),
+            ff_relative_mag=bundle_raw.get("ff_relative_mag"),
+            vol_label=bundle_raw.get("vol_label"),
+            vol_ratio_20d=bundle_raw.get("vol_ratio_20d"),
+            rsi_label=bundle_raw.get("rsi_label"),
+            macd_label=bundle_raw.get("macd_label"),
+        )
+
+        position_pct = 0  # SI always informational
+        low_score_override = adjusted < 7
 
     except Exception as exc:
         logger.warning("trade setup computation failed: %s", exc)
         rr_val = 0.0
         rr_str = "N/A"
-        conviction_notes = [str(exc)]
-        adjusted = 6
+        notes = [str(exc)]
+        adjusted = 5
         position_pct = 0
+        low_score_override = True
 
-    # Build contextual Vietnamese reasoning
+    # Build contextual Vietnamese reasoning — no boilerplate
     sym = bundle_raw.get("symbol", "???")
     rsi_value = bundle_raw.get("rsi_value")
     rsi_label = bundle_raw.get("rsi_label", "NEUTRAL")
     macd_label = bundle_raw.get("macd_label", "NEUTRAL")
     ff_label = bundle_raw.get("ff_label")
+    ff_streak = bundle_raw.get("ff_streak")
     pred_dir = bundle_raw.get("pred_direction")
-    score = bundle_raw.get("score", "?")
+    pred_conf = bundle_raw.get("pred_confidence")
 
-    parts = [f"{sym} là cổ phiếu trong danh sách Special Interest — trade setup mang tính tham khảo."]
+    parts = []
     if rsi_value is not None:
-        parts.append(f"RSI {rsi_value:.1f} ({rsi_label}).")
+        parts.append(f"RSI {rsi_value:.1f} ({rsi_label})")
     if macd_label and macd_label != "NEUTRAL":
-        parts.append(f"MACD {macd_label}.")
+        parts.append(f"MACD {macd_label}")
     if ff_label:
-        streak = bundle_raw.get("ff_streak")
-        parts.append(f"Khối ngoại {ff_label}" + (f" ({streak}d)" if streak else "") + ".")
+        parts.append(f"Khối ngoại {ff_label}" + (f" ({ff_streak}d)" if ff_streak else ""))
     if pred_dir and pred_dir not in ("NEUTRAL",):
-        conf = bundle_raw.get("pred_confidence")
-        parts.append(f"TimesFM dự báo {pred_dir}" + (f" (độ tin cậy {conf:.0f}%)" if conf else "") + ".")
-    parts.append(f"Điểm tổng hợp {score}/100.")
-    parts.append("Mức entry/SL/TP dựa trên giá đóng cửa hiện tại — nhà đầu tư nên điều chỉnh theo phân tích và khẩu vị rủi ro riêng.")
+        parts.append(f"TimesFM {pred_dir}" + (f" ({pred_conf:.0f}%)" if pred_conf else ""))
+
+    if adjusted >= 8:
+        parts.append(f"— tín hiệu đồng thuận mạnh, conviction {adjusted}/10.")
+    elif adjusted >= 7:
+        parts.append(f"— tín hiệu khá, conviction {adjusted}/10. Cần thêm xác nhận khối lượng.")
+    elif adjusted >= 5:
+        parts.append(f"— tín hiệu yếu, conviction {adjusted}/10. Chờ thêm tín hiệu rõ ràng.")
+    else:
+        parts.append(f"— tín hiệu rất yếu, conviction {adjusted}/10. Chưa phù hợp để giải ngân.")
+
+    if low_score_override:
+        parts.append("(Card thông tin — không phải khuyến nghị mua/bán)")
+
     reasoning = " ".join(parts)
 
     return {
@@ -244,12 +256,12 @@ def _build_si_trade_setup(bundle_raw: dict, direction: str = "LONG") -> dict:
         "tp1": tp1,
         "tp2": tp2,
         "rr": rr_str if rr_str else "1:2.0",
-        "score": base_conviction if 'base_conviction' in dir() else 6,
-        "adjusted_score": adjusted if 'adjusted' in dir() else 6,
+        "score": 5,
+        "adjusted_score": adjusted,
         "position_pct": position_pct,
-        "conviction_notes": conviction_notes if 'conviction_notes' in dir() else ["Thông tin — không phải khuyến nghị mua/bán"],
+        "conviction_notes": notes,
         "valid": True,
-        "low_score_override": True,
+        "low_score_override": low_score_override,
         "reasoning": reasoning,
     }
 

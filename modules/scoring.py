@@ -338,15 +338,20 @@ def apply_conviction_adjustments(
     rsi_label: Optional[str],
     macd_label: Optional[str],
 ) -> tuple:
-    """Apply Pred / FF / Vol conviction deltas to a base setup score.
+    """Apply Pred / FF / Vol conviction deltas (PA3 formula).
 
-    Returns (adjusted_score, notes). Score clamped to [1, 10]
-    (Plan-agent edge cases 5+6).
+    Score starts at a fixed 5 (not judgement-dependent base_score).
+    Adjustments:
+      +2 for STRONG signal aligned with direction (FF STRONG_*, Vol STRONG_*)
+      +2 for TimesFM aligned with confidence > 60
+      +1 for regular signal aligned with direction (FF INFLOW/OUTFLOW, Vol BULLISH/BEARISH)
+      -1 for any signal contradicting trade direction
+      -1 for TimesFM contradicting with confidence > 70
 
-    Notes are short tags the prompt mandates; Vietnamese tags are kept
-    in their no-diacritic form to match the v2 prompt convention.
+    Returns (adjusted_score, notes). Score clamped to [1, 10].
+    Notes are short tags; Vietnamese tags kept in no-diacritic form.
     """
-    score = base_score
+    score = 5
     notes: list = []
 
     # ── Pred adjustment ─────────────────────────────────────────────────
@@ -365,33 +370,43 @@ def apply_conviction_adjustments(
             or (pred_dir == "BULLISH" and direction == "SHORT")
         )
         if aligned and pred_confidence > PRED_ALIGN_CONF_THRESHOLD:
-            score += 1
-            notes.append("TimesFM aligned (+1)")
+            score += 2
+            notes.append("TimesFM aligned (+2)")
         elif contradicts and pred_confidence > PRED_CONTRADICT_CONF_THRESHOLD:
             score -= 1
             notes.append("TimesFM contradicts (-1)")
 
     # ── FF adjustment ───────────────────────────────────────────────────
-    if ff_label == "STRONG_INFLOW" and direction == "LONG":
-        score += 1
-        notes.append("STRONG_INFLOW aligned (+1)")
-    elif ff_label == "STRONG_OUTFLOW" and direction == "SHORT":
-        score += 1
-        notes.append("STRONG_OUTFLOW aligned (+1)")
+    if ff_label in ("INFLOW", "STRONG_INFLOW") and direction == "LONG":
+        delta = 2 if ff_label == "STRONG_INFLOW" else 1
+        score += delta
+        notes.append(f"{ff_label} aligned (+{delta})")
+    elif ff_label in ("OUTFLOW", "STRONG_OUTFLOW") and direction == "SHORT":
+        delta = 2 if ff_label == "STRONG_OUTFLOW" else 1
+        score += delta
+        notes.append(f"{ff_label} aligned (+{delta})")
+    # FF contradicts trade direction — penalty for any FF label, not just STRONG
+    elif ff_label in ("OUTFLOW", "STRONG_OUTFLOW") and direction == "LONG":
+        score -= 1
+        notes.append(f"{ff_label} contradicts (-1)")
+    elif ff_label in ("INFLOW", "STRONG_INFLOW") and direction == "SHORT":
+        score -= 1
+        notes.append(f"{ff_label} contradicts (-1)")
 
     if ff_relative_mag is not None and ff_relative_mag > FF_RELATIVE_MAG_THRESHOLD:
         notes.append("phien dot bien khoi ngoai")
 
     # ── Vol adjustment ──────────────────────────────────────────────────
-    if vol_label == "STRONG_BULLISH" and direction == "LONG":
-        score += 1
-        notes.append("STRONG_BULLISH aligned (+1)")
-    elif vol_label == "STRONG_BEARISH" and direction == "SHORT":
-        score += 1
-        notes.append("STRONG_BEARISH aligned (+1)")
-
+    if vol_label in ("BULLISH", "STRONG_BULLISH") and direction == "LONG":
+        delta = 2 if vol_label == "STRONG_BULLISH" else 1
+        score += delta
+        notes.append(f"{vol_label} aligned (+{delta})")
+    elif vol_label in ("BEARISH", "STRONG_BEARISH") and direction == "SHORT":
+        delta = 2 if vol_label == "STRONG_BEARISH" else 1
+        score += delta
+        notes.append(f"{vol_label} aligned (+{delta})")
     # Vol contradicts trade direction
-    if vol_label in ("BULLISH", "STRONG_BULLISH") and direction == "SHORT":
+    elif vol_label in ("BULLISH", "STRONG_BULLISH") and direction == "SHORT":
         score -= 1
         notes.append("Vol contradicts (-1)")
     elif vol_label in ("BEARISH", "STRONG_BEARISH") and direction == "LONG":
@@ -409,7 +424,7 @@ def apply_conviction_adjustments(
     if vol_ratio_20d is not None and vol_ratio_20d > VOL_RATIO_THRESHOLD:
         notes.append("khoi luong dot bien")
 
-    # Clamp to [1, 10] (Plan-agent edge cases 5+6)
+    # Clamp to [1, 10]
     score = max(1, min(10, score))
 
     return score, notes
