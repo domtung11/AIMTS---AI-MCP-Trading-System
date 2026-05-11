@@ -31,15 +31,18 @@
     "SSI",
     "TPB",
     "VHM",
-    "VJC"
+    "VJC",
+    "VGI"
   ],
   "special_interest": [
     "QCG",
     "TCX",
     "VIC",
     "VCB",
-    "FPT"
+    "FPT",
+    "PLX",
+    "VGI"
   ],
   "source": "VCI",
-  "updated_at": "2026-04-20T16:18:53.261325"
+  "updated_at": "2026-05-11T09:00:19.840777"
 }
