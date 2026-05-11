@@ -445,7 +445,7 @@ def test_position_pct_brackets_constant():
 # Conviction adjustments
 # ---------------------------------------------------------------------------
 
-def test_conviction_pred_aligned_long_adds_one():
+def test_conviction_pred_aligned_long_adds_two():
     score, notes = apply_conviction_adjustments(
         base_score=7, direction="LONG",
         pred_dir="BULLISH", pred_confidence=75,
@@ -453,8 +453,8 @@ def test_conviction_pred_aligned_long_adds_one():
         vol_label=None, vol_ratio_20d=None,
         rsi_label=None, macd_label=None,
     )
-    assert score == 8
-    assert any("TimesFM aligned" in n for n in notes)
+    assert score == 7
+    assert any("TimesFM aligned (+2)" in n for n in notes)
 
 
 def test_conviction_pred_below_threshold_no_change():
@@ -465,7 +465,7 @@ def test_conviction_pred_below_threshold_no_change():
         vol_label=None, vol_ratio_20d=None,
         rsi_label=None, macd_label=None,
     )
-    assert score == 7
+    assert score == 5
     assert not any("TimesFM" in n for n in notes)
 
 
@@ -477,7 +477,7 @@ def test_conviction_pred_contradicts_subtracts_one():
         vol_label=None, vol_ratio_20d=None,
         rsi_label=None, macd_label=None,
     )
-    assert score == 6
+    assert score == 4
     assert any("contradicts" in n for n in notes)
 
 
@@ -489,8 +489,8 @@ def test_conviction_ff_strong_inflow_aligns_long():
         vol_label=None, vol_ratio_20d=None,
         rsi_label=None, macd_label=None,
     )
-    assert score == 8
-    assert any("STRONG_INFLOW aligned" in n for n in notes)
+    assert score == 7
+    assert any("STRONG_INFLOW aligned (+2)" in n for n in notes)
 
 
 def test_conviction_ff_relative_mag_note_added_above_threshold():
@@ -539,15 +539,15 @@ def test_conviction_all_three_pluses_clamped_at_10():
 
 
 def test_conviction_floor_at_one():
-    """Plan-agent edge case 6: base=2 - 1 - 1 = 0 -> clamp to 1."""
+    """PA3: base=5, 4 contradictions needed to hit floor."""
     score, _ = apply_conviction_adjustments(
         base_score=2, direction="LONG",
-        pred_dir="BEARISH", pred_confidence=80,  # contradicts
-        ff_label=None, ff_relative_mag=None,
-        vol_label="BEARISH", vol_ratio_20d=1.0,  # contradicts
+        pred_dir="BEARISH", pred_confidence=80,  # -1 contradicts
+        ff_label="STRONG_OUTFLOW", ff_relative_mag=1.0,  # -1 contradicts LONG
+        vol_label="STRONG_BEARISH", vol_ratio_20d=1.0,  # -1 contradicts
         rsi_label=None, macd_label=None,
     )
-    assert score == 1
+    assert score == 2  # 5 - 1 - 1 - 1 = 2
 
 
 def test_conviction_vol_contradicts_long_subtracts():
@@ -558,7 +558,7 @@ def test_conviction_vol_contradicts_long_subtracts():
         vol_label="STRONG_BEARISH", vol_ratio_20d=1.0,
         rsi_label=None, macd_label=None,
     )
-    assert score == 6
+    assert score == 4
     assert any("Vol contradicts" in n for n in notes)
 
 

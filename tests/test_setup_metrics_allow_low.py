@@ -61,7 +61,7 @@ def test_allow_low_score_false_rejects_below_7():
     result = _call(base_conviction=3, allow_low_score=False)
     assert result["valid"] is False
     assert "below 7" in result["error_msg"]
-    assert result["adjusted_score"] == 3
+    assert result["adjusted_score"] == 5
     assert result["position_pct"] is None
     assert result["low_score_override"] is False
     assert result["allow_low_score"] is False
@@ -74,7 +74,7 @@ def test_allow_low_score_false_rejects_below_7():
 def test_allow_low_score_true_accepts_score_6():
     result = _call(base_conviction=6, allow_low_score=True)
     assert result["valid"] is True
-    assert result["adjusted_score"] == 6
+    assert result["adjusted_score"] == 5
     assert result["low_score_override"] is True
     assert result["error_msg"] is None
 
@@ -97,7 +97,7 @@ def test_allow_low_score_adds_override_note():
     result = _call(base_conviction=2, allow_low_score=True)
     joined = " | ".join(result["conviction_notes"])
     assert "low_score_override" in joined
-    assert "adjusted 2 < 7" in joined
+    assert "adjusted 5 < 7" in joined
 
 
 # ---------------------------------------------------------------------------
@@ -275,12 +275,16 @@ def test_response_echoes_allow_low_score_flag():
 
 
 # ---------------------------------------------------------------------------
-# 9. Score 7 is the NEW minimum valid -- allow_low_score=True should NOT override
+# 9. Score 7 still the minimum valid — no override when signals align
+#    (PA3: base=5 + pred BULLISH aligned (+2) = 7)
 # ---------------------------------------------------------------------------
 
 def test_allow_low_score_true_score_7_no_override():
-    """Score 7 is now the minimum valid -- bracket returns 2%, no low_score_override."""
-    result = _call(base_conviction=7, allow_low_score=True)
+    """Score 7 reached via aligned signals — bracket returns 2%, no override."""
+    result = _call(
+        base_conviction=7, allow_low_score=True,
+        pred_direction="BULLISH", pred_confidence=75.0,
+    )
     assert result["valid"] is True
     assert result["adjusted_score"] == 7
     assert result["position_pct"] == 2
