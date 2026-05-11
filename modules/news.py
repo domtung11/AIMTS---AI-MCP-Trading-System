@@ -224,6 +224,23 @@ def _crawl_site(site_name: str, limit: int, symbols: list[str]) -> dict:
                         elif isinstance(pub_time, str):
                             from dateutil.parser import parse as dt_parse
                             pub_time = dt_parse(pub_time, dayfirst=True)
+                        # vnstock_news may parse DD/MM as MM/DD → swap if far future
+                        if pub_time is not None:
+                            from datetime import datetime as _dt, timedelta as _td
+                            _now = _dt.now(tz=pub_time.tzinfo) if pub_time.tzinfo else _dt.now()
+                            _pub_cmp = pub_time.replace(tzinfo=None) if pub_time.tzinfo else pub_time
+                            _now_cmp = _now.replace(tzinfo=None) if _now.tzinfo else _now
+                            if _pub_cmp > _now_cmp + _td(days=1):
+                                if pub_time.day <= 12:
+                                    try:
+                                        swapped = pub_time.replace(month=pub_time.day, day=pub_time.month)
+                                        logger.warning(
+                                            "News date fix: %s -> %s (future date swap)",
+                                            pub_time.isoformat(), swapped.isoformat(),
+                                        )
+                                        pub_time = swapped
+                                    except ValueError:
+                                        pass
                     except Exception:
                         pub_time = None
 

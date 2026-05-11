@@ -175,4 +175,4 @@ def _within_cutoff(value, cutoff: datetime, now: datetime) -> bool:
         cutoff = cutoff.replace(tzinfo=timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
-    return cutoff <= dt <= now
+    return cutoff <= dt
